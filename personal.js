@@ -1,0 +1,338 @@
+'use strict'
+window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toast,escape,fail,go,when,saved,safeURL}){
+  const $=(selector,root=document)=>root.querySelector(selector)
+  const size=value=>[...value].length
+  const head=$('#head'),main=$('main')
+  let page=null,counter=0,ticket=0,refreshTimer
+  const guarded=fn=>async(...args)=>{try{await fn(...args)}catch(error){fail(error)}}
+  const stamp=iso=>new Date(iso).toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'})
+  const dateLabel=iso=>new Date(iso).toLocaleDateString('ru',{day:'numeric',month:'long',year:'numeric'})
+  function badge(){
+    const node=$('#unread')
+    if(!node)return
+    node.hidden=!counter
+    node.textContent=counter>99?'99+':counter
+    node.parentElement.setAttribute('aria-label',counter?'Сообщения, непрочитанных '+counter:'Сообщения')
+  }
+  async function unread(){
+    const t=++ticket,n=await db.unread()
+    if(t===ticket){counter=n;badge()}
+  }
+
+  // Decode and re-encode on the device so the original photo stays local.
+  async function crop(file,ratio=1){
+    if(!['image/png','image/jpeg','image/webp'].includes(file.type)||!file.size||file.size>5242880)throw Error('type')
+    const photo=await createImageBitmap(file)
+    try{
+      const width=Math.min(photo.width,photo.height*ratio),height=width/ratio
+      const canvas=document.createElement('canvas')
+      canvas.width=Math.min(ratio===1?512:1500,width);canvas.height=Math.max(1,Math.round(canvas.width/ratio))
+      const ctx=canvas.getContext('2d')
+      ctx.imageSmoothingQuality='high'
+      ctx.drawImage(photo,(photo.width-width)/2,(photo.height-height)/2,width,height,0,0,canvas.width,canvas.height)
+      return await new Promise((ok,bad)=>canvas.toBlob(b=>b&&b.type==='image/webp'?ok(b):bad(Error('image')),'image/webp',.9))
+    }finally{photo.close()}
+  }
+  function settings(){
+    modal('Настройки профиля',`<form class="settings-form">
+      <div class="cover-editor">
+        <div class="cover-view">${safeURL(me.cover_url)?`<img src="${escape(safeURL(me.cover_url))}" alt="Обложка">`:''}</div>
+        <div class="cover-tools"><button type="button" class="profile-button upload-cover">${icon('camera',17)} Сменить обложку</button>
+        <button type="button" class="icon-btn remove-cover" title="Убрать обложку" aria-label="Убрать обложку">${icon('close',18)}</button></div>
+        <input hidden name="banner" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Обложка профиля">
+      </div>
+      <div class="avatar-editor">
+        <div class="avatar-view">${ava(me,78)}</div>
+        <div><div class="avatar-controls">
+          <button type="button" class="profile-button upload-avatar">${icon('camera',17)} Сменить фото</button>
+          <button type="button" class="remove-avatar">Убрать</button>
+        </div><small>JPG, PNG или WebP до 5 МБ</small></div>
+        <input hidden name="photo" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Фото профиля">
+      </div>
+      <label>Имя<input name="username" autocomplete="off" value="${escape(me.username)}" placeholder="Как вас называть?" required></label>
+      <label>Ник<span class="handle-edit"><span>@</span><input name="handle" autocapitalize="off" autocomplete="off" spellcheck="false" required value="${escape(me.handle)}"></span>
+        <small>До 40 символов. Латинские буквы, цифры и подчёркивание.</small>
+      </label>
+      <label>О себе<textarea name="bio" rows="3" placeholder="Расскажите о себе">${escape(me.bio)}</textarea><small class="bio-limit"></small></label>
+      <label class="privacy"><span>Принимать личные сообщения<small>Отключите, чтобы закрыть входящие. История сохранится.</small></span><input role="switch" type="checkbox" name="receive" ${me.accept_messages===false?'':'checked'}></label>
+      <div class="form-warning" role="status"></div>
+      <div class="settings-buttons"><button type="button" data-act="close">Отмена</button><button type="submit" class="primary">Сохранить</button></div>
+    </form>`,'settings-modal')
+    const f=$('.settings-form',dialog),fields=f.elements
+    const warn=$('.form-warning',f),submit=$('[type=submit]',f),view=$('.avatar-view',f)
+    let avatar,cover,processing=false,busy=false
+    const bio=()=>{$('.bio-limit',f).textContent=size(fields.bio.value)+' / 300'}
+    bio()
+    fields.bio.oninput=bio
+    function editor(kind,input,view,exists,ratio,save){
+      const remove=$('.remove-'+kind,f)
+      remove.hidden=!exists
+      remove.onclick=()=>{
+        if(busy||processing)return
+        save(null);warn.textContent=''
+        view.innerHTML=ratio===1?ava({username:fields.username.value},78):''
+        remove.hidden=true
+      }
+      $('.upload-'+kind,f).onclick=()=>{if(!busy&&!processing)input.click()}
+      input.onchange=async()=>{
+        const file=input.files[0]
+        if(!file||busy||processing)return
+        input.value='';processing=true;submit.disabled=true;warn.textContent=''
+        try{
+          const blob=await crop(file,ratio)
+          if(!f.isConnected)return
+          save(blob)
+          const url=URL.createObjectURL(blob),pic=new Image()
+          pic.alt=ratio===1?'Новое фото профиля':'Новая обложка'
+          pic.onload=pic.onerror=()=>URL.revokeObjectURL(url)
+          pic.src=url;view.replaceChildren(pic);remove.hidden=false
+        }catch{warn.textContent='Выберите корректное изображение JPG, PNG или WebP до 5 МБ.'}
+        finally{processing=false;submit.disabled=false}
+      }
+    }
+    editor('avatar',fields.photo,view,me.avatar_url||Number.isInteger(me.portrait),1,b=>avatar=b)
+    editor('cover',fields.banner,$('.cover-view',f),me.cover_url,4,b=>cover=b)
+    f.onsubmit=async e=>{
+      e.preventDefault()
+      if(busy||processing)return
+      const username=fields.username.value.trim(),handle=fields.handle.value.trim().replace(/^@/,'').toLowerCase()
+      const bio=fields.bio.value.trim()
+      if(!username||size(username)>80){warn.textContent='Укажите имя длиной от 1 до 80 символов.';return}
+      if(!/^[a-z0-9_]{1,40}$/.test(handle)){warn.textContent='Проверьте ник. Разрешены только a–z, цифры и знак подчёркивания.';return}
+      if(size(bio)>300){warn.textContent='Сократите описание до 300 символов.';return}
+      busy=true;submit.disabled=true;submit.textContent='Сохраняем…';warn.textContent=''
+      try{
+        const result=await db.saveProfile({username,handle,bio,accept_messages:fields.receive.checked},avatar,cover)
+        if(f.isConnected&&dialog.open)dialog.close()
+        toast(result||'Профиль обновлён',!!result)
+        await saved().catch(fail)
+      }catch(err){
+        warn.textContent=err.code==='23505'?'Этот ник уже занят. Выберите другой.':'Не удалось сохранить профиль. Проверьте подключение и повторите.'
+      }finally{busy=false;submit.disabled=false;submit.textContent='Сохранить'}
+    }
+  }
+
+  function leave(){
+    if(page){clearTimeout(page.timer);page.media?.close()}
+    page=null
+    main.classList.remove('in-thread','in-inbox')
+  }
+  function newContactRow(a){
+    return `<button type="button" data-act="contact" data-val="${escape(a.id)}" class="dm-contact">${ava(a,42)}${info(a,null,false)}${a.accept_messages===false?'<small>ЛС закрыты</small>':icon('messages',18)}</button>`
+  }
+  function conversation(c){
+    const who=c.peer
+    return `<button type="button" class="conversation ${Number(c.unread)>0?'has-unread':''}" data-act="contact" data-val="${escape(who.id)}">
+      ${ava(who,46)}
+      <span class="dm-summary">${info(who,null,false)}<span class="snippet">${c.sender_id===me.id?'Вы · ':''}${escape(c.body||(c.kind==='image'?'Фотография':'Голосовое сообщение'))}</span></span>
+      <span class="dm-activity">${when(c.created_at)}${Number(c.unread)?`<b>${c.unread}</b>`:''}</span>
+    </button>`
+  }
+  async function drawList(p,append=false){
+    if(page!==p)return
+    const q=p.box.value.trim().replace(/^@/,'')
+    const iteration=++p.listVersion
+    const offset=append?p.offset:0
+    const list=p.results
+    if(q||p.newChat){
+      const peers=await db.contacts(q)
+      if(page!==p||iteration!==p.listVersion)return
+      list.innerHTML=peers.length?`<h3>${q?'Участники':'Кому написать'}</h3>`+peers.map(newContactRow).join(''):'<p class="dm-empty">Никого не нашли. Проверьте имя или ник.</p>'
+      return
+    }
+    const rows=await db.conversations(offset)
+    if(page!==p||iteration!==p.listVersion)return
+    if(!append)list.innerHTML=''
+    if(!rows.length&&!offset){
+      list.innerHTML=`<div class="dm-empty">${icon('messages',32)}<h2>Пока нет диалогов</h2><p>Найдите собеседника по имени или нику.</p><button class="primary" data-act="newChat">Написать сообщение</button></div>`
+      return
+    }
+    $('.load-dms',list)?.remove()
+    list.insertAdjacentHTML('beforeend',rows.map(conversation).join(''))
+    p.offset=offset+rows.length
+    if(rows.length===40){
+      list.insertAdjacentHTML('beforeend','<button class="subtle load-dms">Показать ещё</button>')
+      $('.load-dms',list).onclick=guarded(()=>drawList(p,true))
+    }
+  }
+  function newChat(){
+    if(!page?.box)return
+    const p=page
+    p.newChat=!p.newChat;p.box.value=''
+    const el=$('[data-act="newChat"]',head)
+    el.innerHTML=p.newChat?'Отмена':icon('pen',17)+' Написать'
+    if(p.newChat)p.box.focus()
+    return drawList(p)
+  }
+  async function inbox(p){
+    main.classList.add('in-inbox')
+    head.innerHTML=`<div class="page-title dm-heading"><h1>Сообщения</h1><button class="profile-button" data-act="newChat">${icon('pen',17)} Написать</button></div>`
+    feed.innerHTML=`<div class="dm-search">${icon('search',18)}<input type="search" autocomplete="off" maxlength="80" placeholder="Найти по имени или @нику" aria-label="Поиск собеседника"></div>${demo?'<p class="dm-demo">Демо · Сообщения сохраняются только в этом браузере</p>':''}${me.accept_messages===false?'<button data-act="settings" class="dm-demo">Входящие закрыты · Настроить</button>':''}<div class="dm-results"><div class="loader"></div></div>`
+    p.box=$('.dm-search input',feed);p.results=$('.dm-results',feed);p.listVersion=0
+    p.box.oninput=()=>{
+      clearTimeout(p.timer)
+      p.listVersion++
+      p.results.innerHTML='<div class="loader"></div>'
+      p.timer=setTimeout(guarded(()=>drawList(p)),180)
+    }
+    await drawList(p)
+  }
+
+  async function receipts(p){
+    if(p!==page||!p.timeline||document.hidden||p.reading||dialog.open)return
+    const box=p.timeline,bb=box.getBoundingClientRect()
+    const ids=[...box.querySelectorAll('[data-unseen]')].filter(el=>{
+      const r=el.getBoundingClientRect()
+      return r.top<bb.bottom&&r.bottom>bb.top
+    }).map(el=>el.dataset.id)
+    if(!ids.length)return
+    p.reading=true
+    try{
+      await db.markRead(p.peer,ids)
+      for(const id of ids){
+        p.items.get(id).is_read=true
+        box.querySelector('[data-id="'+id+'"]')?.removeAttribute('data-unseen')
+      }
+      await unread()
+    }finally{p.reading=false}
+  }
+  function paint(p,rows,{older=false,force=false}={}){
+    if(page!==p||!p.timeline)return
+    const box=p.timeline,oldTop=box.scrollTop,oldHeight=box.scrollHeight
+    const bottom=oldHeight-oldTop-box.clientHeight<70
+    for(const row of rows){
+      const other=row.sender_id===me.id?row.recipient_id:row.sender_id
+      if(other!==p.peer)continue
+      const old=p.items.get(row.id)
+      p.items.set(row.id,{...row,is_read:row.is_read||!!old?.is_read})
+    }
+    const items=Array.from(p.items.values()).sort((a,b)=>a.created_at.localeCompare(b.created_at)||a.id.localeCompare(b.id))
+    p.oldest=items[0]
+    let prev='',html=p.hasOlder?'<button type="button" class="earlier subtle">Показать предыдущие</button>':''
+    if(!items.length)html+=`<div class="dm-empty">${ava(p.person,62)}<h2>${escape(p.person.username)}</h2><p>${p.person.accept_messages===false?'Этот пользователь закрыл личные сообщения.':'Здесь начнётся ваш диалог.'}</p></div>`
+    for(const msg of items){
+      const mine=msg.sender_id===me.id,day=dateLabel(msg.created_at)
+      if(day!==prev)html+=`<div class="dm-date">${escape(day)}</div>`
+      prev=day
+      html+=`<div class="bubble ${mine?'mine':'theirs'}" data-id="${escape(msg.id)}" ${!mine&&!msg.is_read?'data-unseen':''}>
+        ${msg.attachment?'<div class="dm-asset">Загрузка…</div>':''}<span>${escape(msg.body)}</span><small>${stamp(msg.created_at)}${mine?`<span class="receipt" title="${msg.is_read?'Прочитано':'Отправлено'}">${icon('check',13)}${msg.is_read?icon('check',13):''}</span>`:''}</small>
+      </div>`
+    }
+    const assets=new Map([...box.querySelectorAll('.dm-asset')].map(n=>[n.parentElement.dataset.id,n]))
+    const playing=[...box.querySelectorAll('audio')].find(a=>!a.paused)
+    box.innerHTML=html
+    for(const node of box.querySelectorAll('.dm-asset')){
+      const id=node.parentElement.dataset.id,old=assets.get(id)
+      if(old)node.replaceWith(old)
+      p.media.fill(old||node,p.items.get(id))
+    }
+    if(playing?.isConnected&&playing.paused)playing.play().catch(()=>{})
+    if(p.hasOlder)$('.earlier',box).onclick=guarded(async()=>{
+      if(p.loading)return
+      p.loading=true
+      try{
+        const batch=await db.thread(p.peer,p.oldest)
+        p.hasOlder=batch.length===40
+        paint(p,batch,{older:true})
+      }finally{p.loading=false}
+    })
+    box.scrollTop=older?oldTop+box.scrollHeight-oldHeight:force||bottom?box.scrollHeight:oldTop
+    requestAnimationFrame(guarded(()=>receipts(p)))
+  }
+  async function chat(p){
+    main.classList.add('in-thread')
+    head.innerHTML=`<div class="dm-header">${btn('messages','К диалогам','back')}<h1>Сообщения</h1></div>`
+    feed.innerHTML='<div class="loader"></div>'
+    const [person,rows]=await Promise.all([db.contact(p.peer),db.thread(p.peer)])
+    if(page!==p)return
+    if(!person||person.id===me.id){feed.innerHTML='<p class="dm-empty">Собеседник не найден</p>';return}
+    p.person=person
+    head.innerHTML=`<div class="dm-header">${btn('messages','К диалогам','back')}${author(person,null,38,false)}${demo?'<small>Демо</small>':''}</div>`
+    feed.innerHTML=`<div class="timeline" role="log" aria-label="Переписка"></div>
+      ${person.accept_messages===false?'<p class="dm-disabled">Собеседник закрыл личные сообщения</p>':`<form class="dm-form">
+        <div class="dm-draft" aria-live="polite"></div><div class="dm-input">
+        <input hidden type="file" accept="image/png,image/webp,image/jpeg">
+        <button type="button" class="icon-btn pick-image" title="Прикрепить скриншот" aria-label="Прикрепить скриншот">${icon('image',20)}</button>
+        <textarea rows="1" autocomplete="off" placeholder="Напишите сообщение…" aria-label="Сообщение"></textarea><small></small>
+        <button type="button" class="icon-btn voice" title="Записать голосовое" aria-label="Записать голосовое">${icon('mic',20)}</button>
+        <button type="submit" class="primary" aria-label="Отправить" title="Отправить" disabled>${icon('send',20)}</button></div><div class="form-warning" role="status"></div>
+      </form>`}`
+    p.timeline=$('.timeline',feed)
+    p.items=new Map()
+    p.hasOlder=rows.length===40
+    p.timeline.onscroll=()=>{
+      clearTimeout(p.timer)
+      p.timer=setTimeout(guarded(()=>receipts(p)),120)
+    }
+    const form=$('.dm-form',feed)
+    p.media=window.WAttachments({db,form,timeline:p.timeline,resize:()=>resize()})
+    paint(p,rows,{force:true})
+    if(p.waiting)sync(p).catch(fail)
+    if(!form||page!==p)return
+    const input=$('textarea',form),btnSend=$('[type=submit]',form),remaining=$('small',form),warn=$('.form-warning',form)
+    const resize=()=>{
+      const n=size(input.value)
+      p.media.sync(!!p.sending)
+      btnSend.disabled=p.sending||p.media.busy||(!input.value.trim()&&!p.media.file)||n>2000
+      remaining.textContent=n>1850?2000-n:''
+      input.style.height='auto'
+      input.style.height=Math.min(134,input.scrollHeight)+'px'
+    }
+    input.oninput=resize
+    input.onkeydown=e=>{
+      if(e.key==='Enter'&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.isComposing){
+        e.preventDefault()
+        if(!btnSend.disabled)form.requestSubmit()
+      }
+    }
+    form.onsubmit=async e=>{
+      e.preventDefault()
+      const text=input.value.trim()
+      if((!text&&!p.media.file)||p.media.busy||size(input.value)>2000||p.sending||page!==p)return
+      p.sending=true;resize();warn.textContent=''
+      const draft=input.value
+      try{
+        const msg=await db.sendMessage(p.peer,text,p.media.file)
+        if(page!==p)return
+        p.media.reset()
+        if(input.value===draft)input.value=''
+        paint(p,[msg],{force:true})
+        input.focus({preventScroll:true})
+      }catch(err){
+        warn.textContent=err.code==='42501'?'Получатель закрыл личные сообщения.':'Сообщение не отправлено. Проверьте подключение.'
+      }finally{p.sending=false;resize()}
+    }
+  }
+  async function open(peer){
+    const p=page={peer}
+    try{if(peer)await chat(p);else await inbox(p)}
+    catch(err){
+      if(page===p){
+        feed.innerHTML=`<div class="dm-empty"><h2>Не удалось загрузить сообщения</h2><button class="subtle" data-act="messages">Повторить</button></div>`
+        fail(err)
+      }
+    }
+  }
+  async function sync(p){
+    if(!p||p!==page)return
+    if(!p.peer){if(p.box&&!p.box.value&&!p.newChat)await drawList(p);return}
+    if(!p.timeline){p.waiting=true;return}
+    const rows=await db.thread(p.peer)
+    paint(p,rows)
+  }
+  function change(event,row){
+    const p=page
+    if(p?.timeline&&row&&(row.sender_id===p.peer||row.recipient_id===p.peer)){
+      paint(p,[row])
+    }else if(p?.peer&&!p.timeline)p.waiting=true
+    clearTimeout(refreshTimer)
+    refreshTimer=setTimeout(guarded(async()=>{
+      await unread()
+      if(event==='SYNC'||!page?.peer)await sync(page)
+    }),120)
+  }
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)change('SYNC')})
+  dialog.addEventListener('close',()=>{if(page?.timeline)receipts(page).catch(fail)})
+  unread().catch(fail)
+  return {settings,open,newChat,leave,change,badge}
+}

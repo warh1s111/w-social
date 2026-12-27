@@ -1,0 +1,222 @@
+'use strict';
+window.createCloud = async function (notify) {
+  const {url,anonKey}=window.W_CONFIG
+  // Return to the project's exact subdirectory, including its trailing slash.
+  const redirectTo=new URL('./',window.location.href).href
+  const pageFetch=(input,init={})=>{
+    const path=new URL(typeof input==='string'?input:input.url||input).pathname
+    if(!path.startsWith('/rest/v1/'))return fetch(input,init)
+    const timeout=AbortSignal.timeout?.(25000)
+    const signal=init.signal&&timeout&&AbortSignal.any?AbortSignal.any([init.signal,timeout]):init.signal||timeout
+    return fetch(input,{...init,signal})
+  }
+  const db=window.supabase.createClient(url,anonKey,{global:{fetch:pageFetch}})
+  const media=db.storage.from('media')
+  const result=async request=>{
+    const {data,error}=await request
+    if(error) throw error
+    return data
+  }
+  const session=(await result(db.auth.getSession())).session
+  const uid=session?.user.id
+  const profile=async handle=>result(db.from('w_social').select('*').eq('handle',handle).maybeSingle())
+  const me=uid?await result(db.from('profiles').select('*').eq('id',uid).single()):null
+  const chat=db.storage.from('w-chat')
+  const blocked=async()=>!!await result(db.from('w_blocks').select('user_id').eq('user_id',uid).maybeSingle())
+  const adminMode=async()=>!!(await result(db.from('w_admin_mode').select('enabled').eq('user_id',uid).maybeSingle()))?.enabled
+  const restricted=uid&&!me.is_owner&&await blocked()
+  if(uid&&me.is_owner)me.admin=await adminMode()
+  if(uid&&!me.is_owner&&!restricted){
+    const recheck=()=>{if(!document.hidden)blocked().then(b=>{if(b)location.reload()}).catch(()=>{})}
+    document.addEventListener('visibilitychange',recheck)
+    setInterval(recheck,60000)
+  }
+  db.auth.onAuthStateChange((event,updated)=>{
+    if (event!=='INITIAL_SESSION' && updated?.user.id!==uid) location.reload()
+  })
+  const logout=()=>result(db.auth.signOut({scope:'local'}))
+  if(restricted)return {me,restricted,logout}
+  const stream=db.channel('w-public')
+  for(const table of ['posts','likes','comments','follows']) {
+    stream.on('postgres_changes',{event:'*',schema:'public',table},msg=>{
+      const row=msg.eventType==='DELETE'?msg.old:msg.new
+      if(table==='posts' && msg.eventType==='INSERT' && row.user_id===uid) return
+      notify({table,event:msg.eventType,row})
+    })
+  }
+  let connected=false,mailConnected=!uid
+  stream.subscribe(state=>{connected=state==='SUBSCRIBED'})
+  if(uid){
+    const inbox=db.channel('w-messages-'+uid)
+    for(const field of ['recipient_id','sender_id']){
+      for(const event of ['INSERT','UPDATE']){
+        inbox.on('postgres_changes',{event,schema:'public',table:'direct_messages',filter:field+'=eq.'+uid},
+          ({new:row})=>notify({table:'direct_messages',event,row}))
+      }
+    }
+    for(const event of ['INSERT','UPDATE']){
+      inbox.on('postgres_changes',{event,schema:'public',table:'w_alerts',filter:'recipient=eq.'+uid},
+        ({new:row})=>notify({table:'w_alerts',event,row}))
+    }
+    inbox.subscribe(status=>{
+      mailConnected=status==='SUBSCRIBED'
+      if(status==='SUBSCRIBED'){notify({table:'direct_messages',event:'SYNC'});notify({table:'w_alerts',event:'SYNC'})}
+    })
+  }
+  // A missed WebSocket should not make new posts and messages invisible.
+  let running=false
+  async function check(force=false){
+    if(document.hidden||running)return
+    running=true
+    try{
+      if(uid&&(force||!mailConnected)){
+        notify({table:'direct_messages',event:'SYNC'})
+        notify({table:'w_alerts',event:'SYNC'})
+      }
+      if(force||!connected)await notify({table:'check-feed'})
+    }finally{running=false}
+  }
+  setInterval(()=>check().catch(()=>{}),15000)
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)check(true).catch(()=>{})})
+  window.addEventListener('online',()=>check(true).catch(()=>{}))
+  const filePath=post=>{
+    if(!post.media_url)return
+    const owner=post.user_id||uid
+    const prefix=media.getPublicUrl(owner+'/').data.publicUrl
+    const name=post.media_url.slice(prefix.length)
+    if(post.media_url.startsWith(prefix) && /^[a-f0-9-]+\.(jpg|png|gif|webp|mp4|webm)$/.test(name))return owner+'/'+name
+  }
+  return {
+    me,profile,
+    async setMode(enabled){
+      const mode=await result(db.from('w_admin_mode').update({enabled}).eq('user_id',uid).select('enabled').single())
+      me.admin=mode.enabled
+    },
+    blocks:()=>result(db.from('w_blocks').select('user_id,person:profiles(*)').order('created_at',{ascending:false})),
+    block:(user_id,value)=>result((value?db.from('w_blocks').insert({user_id}):db.from('w_blocks').delete().eq('user_id',user_id)).select('user_id').single()),
+    alerts:offset=>result(db.from('w_alerts').select('*,person:profiles!w_alerts_actor_fkey(*),post:posts(content),reply:comments(content)').order('created_at',{ascending:false}).order('id',{ascending:false}).range(offset,offset+29)),
+    async alertCount(){
+      const {count,error}=await db.from('w_alerts').select('id',{count:'exact',head:true}).eq('is_read',false)
+      if(error)throw error
+      return count
+    },
+    readAlerts:ids=>result(db.from('w_alerts').update({is_read:true}).eq('recipient',uid).in('id',ids)),
+    mentions:async q=>result(db.rpc('w_contacts',{q})),
+    social:id=>result(db.from('w_social').select('*').eq('id',id).maybeSingle()),
+    suggestions:()=>result(db.from('w_social').select('*').eq('followed',false).neq('id',uid).order('created_at',{ascending:false}).limit(5)),
+    connections:(profile_id,list_kind,start_at)=>result(db.rpc('w_connections',{profile_id,list_kind,start_at})),
+    async follow(following_id,active){
+      const pair={follower_id:uid,following_id}
+      if(!active)return result(db.from('follows').delete().match(pair))
+      const {error}=await db.from('follows').insert(pair)
+      if(error&&error.code!=='23505')throw error
+    },
+    isFollowing:async following_id=>!!await result(db.from('follows').select('following_id').match({follower_id:uid,following_id}).maybeSingle()),
+    async saveProfile(changes,avatar,cover){
+      const patch={...changes},fresh=[],obsolete=[]
+      let saved
+      try{
+        for(const [key,folder,blob] of [['avatar_url','avatars',avatar],['cover_url','covers',cover]]){
+          if(blob===undefined)continue
+          const prefix=uid+'/'+folder+'/',base=media.getPublicUrl(prefix).data.publicUrl
+          const previous=me[key]?.startsWith(base)?me[key].slice(base.length):null
+          if(previous&&/^[a-f0-9-]+\.webp$/.test(previous))obsolete.push(prefix+previous)
+          patch[key]=null
+          if(blob){
+            const path=prefix+crypto.randomUUID()+'.webp'
+            await result(media.upload(path,blob,{contentType:'image/webp',upsert:false}))
+            fresh.push(path)
+            patch[key]=media.getPublicUrl(path).data.publicUrl
+          }
+        }
+        saved=await result(db.from('profiles').update(patch).eq('id',uid).select().single())
+      }catch(err){
+        if(fresh.length&&(err.code||err.statusCode))await media.remove(fresh)
+        throw err
+      }
+      Object.assign(me,saved)
+      if(obsolete.length&&(await media.remove(obsolete)).error)return 'Профиль обновлён. Не удалось убрать прежнее фото из хранилища.'
+    },
+    contact:id=>result(db.from('profiles').select('*').eq('id',id).maybeSingle()),
+    contacts:q=>result(db.rpc('w_contacts',{q})),
+    conversations:offset=>result(db.from('w_inbox').select('*').order('created_at',{ascending:false}).order('other_id').range(offset,offset+39)),
+    async unread(){
+      const {count,error}=await db.from('direct_messages').select('id',{count:'exact',head:true}).eq('recipient_id',uid).eq('is_read',false)
+      if(error)throw error
+      return count
+    },
+    thread:(peer_id,before)=>result(db.rpc('w_thread',{peer_id,before_date:before?.created_at??null,before_id:before?.id??null})),
+    attachment:path=>result(chat.download(path)),
+    async sendMessage(recipient_id,body,file){
+      let attachment=null,kind=null
+      if(file){
+        const type=file.type.split(';')[0]
+        const ext={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','audio/webm':'webm','audio/ogg':'ogg','audio/mp4':'mp4'}[type]
+        if(!ext)throw Error('file')
+        kind=type.startsWith('image/')?'image':'voice'
+        attachment=uid+'/'+recipient_id+'/'+crypto.randomUUID()+'.'+ext
+        await result(chat.upload(attachment,file.slice(0,file.size,type),{contentType:type,upsert:false}))
+      }
+      try{
+        return await result(db.from('direct_messages').insert({sender_id:uid,recipient_id,body,attachment,kind}).select().single())
+      }catch(err){
+        if(attachment&&err.code)await chat.remove([attachment])
+        throw err
+      }
+    },
+    markRead:(sender_id,ids)=>result(db.from('direct_messages').update({is_read:true}).match({sender_id,recipient_id:uid,is_read:false}).in('id',ids)),
+    sendLink:email=>result(db.auth.signInWithOtp({
+      email,options:{emailRedirectTo:redirectTo}
+    })),
+    async login(provider) {
+      if(!['google','twitch'].includes(provider)) return
+      await result(db.auth.signInWithOAuth({provider,options:{redirectTo}}))
+    },
+    logout,
+    feed: (route,last)=>route.following
+      ?result(db.rpc('w_following_feed',{p_before:last?.created_at??null,p_cursor:last?.id??null}))
+      :result(db.rpc('read_feed',{
+      p_mode:route.mode,p_handle:route.handle||'',p_search:route.q||'',p_video:route.video||false,
+      p_post:route.post||null,p_before:last?.created_at??null,p_cursor:last?.id??null,p_pin:last?.is_pinned??false
+    })),
+    tags:()=>result(db.rpc('trending_tags')),
+    people:()=>result(db.from('profiles').select('*').order('created_at',{ascending:false}).limit(15)),
+    views:id=>result(db.rpc('increment_views',{post_id:id})),
+    card:id=>result(db.from('w_feed').select('*').eq('id',id).maybeSingle()),
+    async create(content,file,repost_of=null) {
+      let path,media_url=null,media_type=null
+      if(file) {
+        const ext=file.type.split('/')[1].replace('jpeg','jpg')
+        path=uid+'/'+crypto.randomUUID()+'.'+ext
+        await result(media.upload(path,file,{contentType:file.type,upsert:false}))
+        media_url=media.getPublicUrl(path).data.publicUrl
+        media_type=file.type.startsWith('video/')?'video':'image'
+      }
+      try {
+        return await result(db.from('posts').insert({user_id:uid,content,repost_of,media_url,media_type}).select().single())
+      } catch(err) {
+        if(path && err.code) await media.remove([path])
+        throw err
+      }
+    },
+    async remove(post) {
+      await result(db.from('posts').delete().eq('id',post.id).select('id').single())
+      const path=filePath(post)
+      if(path) {
+        const {error}=await media.remove([path])
+        if(error) return 'Пост удалён. Не удалось удалить файл из Storage.'
+      }
+    },
+    pin:(id,value)=>result(db.from('posts').update({is_pinned:value}).eq('id',id).eq('user_id',uid).select('id').single()),
+    react:(table,post_id,active)=>{
+      const pair={post_id,user_id:uid}
+      return result(active?db.from(table).insert(pair):db.from(table).delete().match(pair))
+    },
+    comments:async(id,offset=0,focus=null)=>{
+      const rows=await result(db.rpc('w_discussion',{target_post:id,start_at:offset,focus_id:focus}))
+      return rows.map(({item,in_page})=>({...item,in_page}))
+    },
+    reply:(post_id,content,parent_id=null)=>result(db.from('comments').insert({user_id:uid,post_id,content,parent_id}).select('id').single()),
+    removeReply:id=>result(db.from('comments').delete().eq('id',id).select('id').single())
+  }
+}

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://cezwjquhtmnpdqkkfidt.supabase.co wss://cezwjquhtmnpdqkkfidt.supabase.co; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: blob:; media-src 'self' https: blob: data:; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#070709">
+  <meta name="description" content="W — микроблог о том, что интересно сейчас. Тексты, фотографии и короткие видео.">
+  <title>W — Главная</title>
+  <link rel="icon" href="w.svg">
+  <link rel="stylesheet" href="w.css">
+  <script defer src="config.js"></script>
+  <script defer src="supabase.js"></script>
+  <script defer src="icons.js"></script>
+  <script defer src="store.js"></script>
+  <script defer src="demo.js"></script>
+  <script defer src="attachments.js"></script>
+  <script defer src="community.js"></script>
+  <script defer src="personal.js"></script>
+  <script defer src="follows.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body style="background:#070709;color:#f4f4f5"><div id="startup" role="status" style="position:fixed;inset:0;display:grid;place-content:center;background:#070709;z-index:999;text-align:center;font:16px system-ui"><img alt="W" src="w.svg" width="46" style="margin:0 auto 18px">Открываем W…<a href="./" style="color:#ff6363;margin-top:12px">Обновить</a></div>
+  <div class="shell">
+    <aside class="left-column">
+      <a class="brand" data-act="home" href="?" aria-label="W — на главную"><img src="w.svg" alt="W"></a>
+      <nav id="navigation" aria-label="Основная навигация"></nav>
+      <button class="primary compose-button" data-act="compose" title="Запостить" aria-label="Запостить"></button>
+      <div id="account"></div>
+    </aside>
+    <main>
+      <div class="mobile-head">
+        <a data-act="home" href="?"><img src="w.svg" alt="W"></a>
+        <b id="mobile-title">Главная</b>
+        <div id="mobile-actions"></div>
+      </div>
+      <header id="head" class="backdrop-blur-md"></header>
+      <div id="profile"></div>
+      <div id="quick"></div>
+      <div id="updates" aria-live="polite"></div>
+      <section id="feed" aria-label="Публикации"></section>
+      <div id="next"></div>
+    </main>
+    <aside class="right-column" aria-label="Обзор">
+      <div id="discovery">
+        <label class="search flex items-center">
+          <span id="magnifier"></span>
+          <input type="search" id="search" aria-label="Поиск по постам и авторам" placeholder="Поиск по W" maxlength="120" autocomplete="off">
+          <kbd>/</kbd>
+        </label>
+        <div id="trends" class="panel"></div>
+        <div id="members" class="panel"></div>
+      </div>
+    </aside>
+  </div>
+  <dialog id="dialog"></dialog>
+  <div id="popup" hidden></div>
+  <div id="notice" role="status" aria-live="polite"></div>
+  <noscript>Включите JavaScript, чтобы читать ленту W.</noscript>
+</body>
+</html>

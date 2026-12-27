@@ -180,7 +180,7 @@ window.createCloud = async function (notify) {
       p_post:route.post||null,p_before:last?.created_at??null,p_cursor:last?.id??null,p_pin:last?.is_pinned??false
     })),
     tags:()=>result(db.rpc('trending_tags')),
-    people:()=>result(db.from('profiles').select('*').order('created_at',{ascending:false}).limit(15)),
+    people:()=>result(db.from('profiles').select('username,handle,avatar_url,provider,is_verified,is_owner').order('created_at',{ascending:false}).limit(15)),
     views:id=>result(db.rpc('increment_views',{post_id:id})),
     card:id=>result(db.from('w_feed').select('*').eq('id',id).maybeSingle()),
     async create(content,file,repost_of=null) {

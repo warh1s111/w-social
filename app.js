@@ -86,7 +86,11 @@
   }
   document.addEventListener('error',e=>{if(e.target.matches?.('.avatar img'))e.target.remove()},true)
   const verified=a=>a.is_owner?`<span class="badge gold" title="Владелец W" aria-label="Владелец W">${icon('owner',18)}</span>`:a.is_verified?`<span class="badge" title="Подтверждённый профиль">${icon('verified',17)}</span>`:''
-  const platform=a=>['google','twitch'].includes(a.provider)?`<span class="badge" title="${a.provider==='google'?'Google':'Twitch'}">${icon(a.provider,15)}</span>`:''
+  function platform({provider}){
+    if(provider!=='google'&&provider!=='twitch')return ''
+    const name=provider==='google'?'Google':'Twitch'
+    return `<span class="badge" role="img" title="${name}" aria-label="Вход через ${name}">${icon(provider,15)}</span>`
+  }
   const info=(a,dt,platformIcon=true)=>`<span class="identity"><span class="person-name"> <strong>${escape(a.username)}</strong>${verified(a)}${platformIcon||a.is_owner?platform(a):''}</span><span class="meta"><span class="handle">@${escape(a.handle)}</span>${dt?' <span class="dot">·</span> '+time(dt):''}</span></span>`
   const author=(a,dt,size,show=true)=>`<button class="by" data-act="author" data-val="${escape(a.handle)}">${ava(a,size)}${info(a,dt,show)}</button>`
   const plain=p=>!!p.original&&!p.content&&!p.media_url
@@ -151,11 +155,24 @@
       $('#'+id).innerHTML=`<h2>${icon(shape,22)}${title}</h2><div class="side-list">${data.length?data.slice(0,open?data.length:limit).map(markup).join(''):`<p class="muted">${empty}</p>`}</div>${data.length>limit?`<button class="extend ${open?'expanded':''}" data-act="expand" data-val="${id}">${open?'Свернуть':'Показать ещё'}${icon('down',16)}</button>`:''}`
     }
     section('trends','Актуальные хештеги','trending',tags,5,(t,i)=>`<button class="trend" data-act="tag" data-val="${escape(t.tag)}"><span><strong>#${escape(t.tag)}</strong><small>${fmt(t.total)} ${noun(Number(t.total))}</small></span>${graph(t.activity,i)}</button>`,'Хештеги появятся с первыми постами.')
-    section('members','Новые участники','users',members,3,a=>`<button class="by member" data-act="author" data-val="${escape(a.handle)}">${ava(a,40)}${info(a,null,false)}${icon('next',18)}</button>`,'Здесь будут новые участники W.')
+    section('members','Новые участники','users',members,3,a=>`<button class="by member" data-act="author" data-val="${escape(a.handle)}">${ava(a,40)}${info(a)}${icon('next',18)}</button>`,'Здесь будут новые участники W.')
+  }
+  let memberRequest=0
+  async function loadMembers(){
+    const request=++memberRequest
+    const rows=await db.people()
+    if(request!==memberRequest||JSON.stringify(rows)===JSON.stringify(members))return false
+    members=rows
+    return true
   }
   async function loadSide(){
-    ;[tags,members]=await Promise.all([db.tags(),db.people()])
+    ;[tags]=await Promise.all([db.tags(),loadMembers()])
     sidebar()
+  }
+  // Registrations can arrive without a new post. Keep the last list on a network hiccup.
+  function refreshMembers(){
+    if(document.hidden||!$('#members')?.getClientRects().length)return
+    loadMembers().then(changed=>{if(changed)sidebar()}).catch(()=>{})
   }
   function updateSide(){
     clearTimeout(sidebarTimer)
@@ -806,6 +823,10 @@
     const loginRequired=(initial.following||['alerts','bookmarks','messages'].includes(initial.mode))&&!me
     if(loginRequired)initial={mode:'home'}
     await Promise.all([go(initial,'replaceState'),loadSide()])
+    if(!demo){
+      setInterval(refreshMembers,30000)
+      document.addEventListener('visibilitychange',refreshMembers)
+    }
     if(loginRequired)auth()
     if(oauthError)toast('Не удалось войти. Попробуйте ещё раз.',true)
     setInterval(()=>all('time').forEach(t=>t.textContent=when(t.dateTime)),30000)

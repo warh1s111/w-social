@@ -214,7 +214,8 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
       const mine=msg.sender_id===me.id,day=dateLabel(msg.created_at)
       if(day!==prev)html+=`<div class="dm-date">${escape(day)}</div>`
       prev=day
-      html+=`<div class="bubble ${mine?'mine':'theirs'}" data-id="${escape(msg.id)}" ${!mine&&!msg.is_read?'data-unseen':''}>
+      const voice=msg.kind==='voice'&&msg.attachment
+      html+=`<div class="bubble ${mine?'mine':'theirs'}${voice?' has-voice':''}${msg.body?' has-caption':''}" data-id="${escape(msg.id)}" ${!mine&&!msg.is_read?'data-unseen':''}>
         ${msg.attachment?'<div class="dm-asset">Загрузка…</div>':''}<span>${escape(msg.body)}</span><small>${stamp(msg.created_at)}${mine?`<span class="receipt" title="${msg.is_read?'Прочитано':'Отправлено'}">${icon('check',13)}${msg.is_read?icon('check',13):''}</span>`:''}</small>
       </div>`
     }
@@ -253,7 +254,7 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
         <div class="dm-draft" aria-live="polite"></div><div class="dm-input">
         <input hidden type="file" accept="image/png,image/webp,image/jpeg">
         <button type="button" class="icon-btn pick-image" title="Прикрепить скриншот" aria-label="Прикрепить скриншот">${icon('image',20)}</button>
-        <textarea rows="1" autocomplete="off" placeholder="Напишите сообщение…" aria-label="Сообщение"></textarea><small></small>
+        <textarea rows="1" autocomplete="off" placeholder="Сообщение…" aria-label="Сообщение"></textarea><small></small>
         <button type="button" class="icon-btn voice" title="Записать голосовое" aria-label="Записать голосовое">${icon('mic',20)}</button>
         <button type="submit" class="primary" aria-label="Отправить" title="Отправить" disabled>${icon('send',20)}</button></div><div class="form-warning" role="status"></div>
       </form>`}`
@@ -265,7 +266,8 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
       p.timer=setTimeout(guarded(()=>receipts(p)),120)
     }
     const form=$('.dm-form',feed)
-    p.media=window.WAttachments({db,form,timeline:p.timeline,resize:()=>resize()})
+    p.media=window.WAttachments({db,form,timeline:p.timeline,resize:()=>resize(),
+      senderAvatar:row=>ava(!row||row.sender_id===me.id?me:p.person,42)})
     paint(p,rows,{force:true})
     if(p.waiting)sync(p).catch(fail)
     if(!form||page!==p)return

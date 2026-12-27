@@ -1,10 +1,162 @@
 'use strict'
 // A per-conversation lifetime for recordings, local previews and private downloads.
-window.WAttachments=function({db,form,timeline,resize}){
+window.WAttachments=function({db,form,timeline,resize,senderAvatar}){
   let closed=false,recorder,stream,clock,preview,recording=false,waiting=false,file=null
   const loaded=new Map(),fetching=new Map()
   const draft=form?.querySelector('.dm-draft'),warning=form?.querySelector('.form-warning')
   const mic=form?.querySelector('.voice'),browse=form?.querySelector('.pick-image'),picker=form?.querySelector('[type=file]')
+  let active=null,decodeQueue=Promise.resolve()
+  const pending=new WeakMap()
+  const clockLabel=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0')
+  const visible=window.IntersectionObserver&&new IntersectionObserver(entries=>{
+    for(const entry of entries)if(entry.isIntersecting)analyze(entry.target)
+  },{rootMargin:'140px'})
+  function analyze(card){
+    const task=pending.get(card)
+    if(!task)return
+    pending.delete(card)
+    visible?.unobserve(card)
+    // Decode one visible clip at a time. Only the small array of peaks survives.
+    decodeQueue=decodeQueue.then(async()=>{
+      if(closed||!card.isConnected)return
+      const Offline=window.OfflineAudioContext||window.webkitOfflineAudioContext
+      if(!Offline)return
+      const ctx=new Offline(1,1,16000)
+      const sound=await ctx.decodeAudioData(await task.blob.arrayBuffer())
+      if(closed||!card.isConnected)return
+      const data=sound.getChannelData(0),peaks=[]
+      const count=48
+      for(let i=0;i<count;i++){
+        const from=Math.floor(i*data.length/count),to=Math.floor((i+1)*data.length/count)
+        let energy=0,peak=0
+        for(let j=from;j<to;j++){
+          const value=Math.abs(data[j])
+          energy+=value*value
+          if(value>peak)peak=value
+        }
+        peaks.push(.78*Math.sqrt(energy/Math.max(1,to-from))+.22*peak)
+      }
+      const max=Math.max(.001,...peaks)
+      task.finish(sound.duration,peaks.map(x=>Math.pow(x/max,.75)))
+    }).catch(()=>{}) // Some browsers can play a codec but cannot decode it offline.
+  }
+  function voicePlayer(host,blob,src,row){
+    const card=document.createElement('div')
+    card.className='voice-note'
+    card.setAttribute('role','group')
+    card.setAttribute('aria-label',row?'Голосовое сообщение':'Прослушать перед отправкой')
+    card.innerHTML=`<audio hidden preload="metadata" playsinline></audio>
+      <button type="button" class="vn-toggle" aria-label="Воспроизвести голосовое">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="23" height="23" fill="currentColor">
+          <path class="vn-play" d="M7 4.8a1.6 1.6 0 0 1 2.45-1.36l11.2 7.2a1.6 1.6 0 0 1 0 2.72l-11.2 7.2A1.6 1.6 0 0 1 7 19.2Z"/>
+          <path class="vn-pause" d="M5 5a2 2 0 0 1 2-2h1a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2Zm9 0a2 2 0 0 1 2-2h1a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2Z"/>
+        </svg>
+      </button>
+      <div class="vn-wave">
+        <svg viewBox="0 0 192 32" width="100%" height="32" preserveAspectRatio="none" aria-hidden="true"><path/></svg>
+        <svg viewBox="0 0 192 32" width="100%" height="32" preserveAspectRatio="none" aria-hidden="true"><path/></svg>
+        <input type="range" min="0" max="1" value="0" step="0.01" disabled aria-label="Перемотка голосового сообщения">
+      </div>
+      <span class="vn-face" aria-hidden="true">${senderAvatar(row)}<i>${icon('mic',12)}</i></span>
+      <div class="vn-meta"><span class="vn-time">–:––</span><button type="button" class="vn-speed" aria-label="Скорость воспроизведения 1×">1×</button></div>`
+    host.append(card)
+    const audio=card.querySelector('audio'),toggle=card.querySelector('.vn-toggle')
+    const slider=card.querySelector('input'),time=card.querySelector('.vn-time'),rate=card.querySelector('.vn-speed')
+    let length=0,frame=0,decoded=0,hasError=false
+    function draw(peaks){
+      const d=peaks.map((v,i)=>{
+        const half=Number((.25+v*13.8).toFixed(2))
+        return 'M'+(i*4+2)+' '+(16-half)+'V'+(16+half)
+      }).join('')
+      card.querySelectorAll('.vn-wave path').forEach(path=>path.setAttribute('d',d))
+    }
+    draw(Array(48).fill(0))
+    function update(){
+      if(hasError)return
+      const t=audio.ended?0:Math.min(length,audio.currentTime||0)
+      if(!length){if(audio.currentTime)time.textContent=clockLabel(audio.currentTime);return}
+      card.style.setProperty('--played',(100*t/length).toFixed(2)+'%')
+      slider.value=String(t)
+      const total=clockLabel(Math.max(1,Math.round(length)))
+      const text=(t||!audio.paused)?clockLabel(t)+' / '+total:total
+      if(time.textContent!==text)time.textContent=text
+      const progress=clockLabel(t)+' из '+total
+      if(slider.getAttribute('aria-valuetext')!==progress)slider.setAttribute('aria-valuetext',progress)
+    }
+    function metadata(){
+      const native=audio.duration
+      const duration=Number.isFinite(native)&&native>0?native:decoded
+      if(duration>0){
+        length=duration
+        slider.max=String(duration)
+        slider.disabled=false
+      }
+      update()
+    }
+    function animate(){
+      update()
+      if(!closed&&!audio.paused&&card.isConnected)frame=requestAnimationFrame(animate)
+    }
+    function state(){
+      cancelAnimationFrame(frame)
+      const playing=!hasError&&!audio.paused&&!audio.ended
+      card.classList.toggle('is-playing',playing)
+      toggle.title=hasError?'Повторить воспроизведение':playing?'Пауза':'Воспроизвести голосовое'
+      toggle.setAttribute('aria-label',toggle.title)
+      if(playing)animate()
+      else update()
+    }
+    function failed(){
+      if(!closed&&card.isConnected){
+        hasError=true
+        state()
+        time.textContent='Ошибка аудио'
+        rate.hidden=true
+      }
+    }
+    audio.onplay=()=>{
+      if(active!==audio)active?.pause()
+      active=audio
+      hasError=false
+      rate.hidden=false
+      state()
+    }
+    audio.onpause=audio.onended=state
+    audio.onloadedmetadata=audio.ondurationchange=metadata
+    audio.ontimeupdate=audio.onseeked=update
+    audio.onerror=failed
+    toggle.onclick=()=>{
+      if(!audio.paused&&!hasError){audio.pause();return}
+      if(recording||waiting)return
+      if(audio.ended)audio.currentTime=0
+      if(audio.error)audio.load()
+      audio.play().catch(e=>{if(e.name!=='AbortError')failed()})
+    }
+    slider.oninput=()=>{
+      if(!length)return
+      audio.currentTime=Number(slider.value)
+      update()
+    }
+    slider.onkeydown=e=>{
+      if(!['ArrowLeft','ArrowRight','ArrowDown','ArrowUp'].includes(e.key))return
+      e.preventDefault()
+      const delta=Math.min(5,length/10)*(['ArrowRight','ArrowUp'].includes(e.key)?1:-1)
+      audio.currentTime=Math.max(0,Math.min(length,audio.currentTime+delta))
+      update()
+    }
+    rate.onclick=()=>{
+      audio.playbackRate=audio.playbackRate===1?1.5:audio.playbackRate===1.5?2:1
+      rate.textContent=String(audio.playbackRate).replace('.',',')+'×'
+      rate.setAttribute('aria-label','Скорость воспроизведения '+rate.textContent)
+      rate.classList.toggle('is-fast',audio.playbackRate!==1)
+    }
+    rate.title='Изменить скорость'
+    state()
+    audio.src=src
+    pending.set(card,{blob,finish:(seconds,peaks)=>{decoded=seconds;draw(peaks);metadata()}})
+    if(visible)visible.observe(card)
+    else analyze(card)
+  }
   function tracksOff(){
     clearInterval(clock)
     stream?.getTracks().forEach(track=>track.stop())
@@ -16,6 +168,13 @@ window.WAttachments=function({db,form,timeline,resize}){
   }
   function reset(){
     file=null
+    const old=draft?.querySelector('.voice-note')
+    if(old){
+      visible?.unobserve(old)
+      const audio=old.querySelector('audio')
+      audio.pause()
+      if(active===audio)active=null
+    }
     if(preview)URL.revokeObjectURL(preview)
     preview=null
     if(draft)draft.replaceChildren()
@@ -23,7 +182,9 @@ window.WAttachments=function({db,form,timeline,resize}){
   }
   function close(){
     closed=true;stop();reset()
-    for(const url of loaded.values())URL.revokeObjectURL(url)
+    active?.pause();active=null
+    visible?.disconnect()
+    for(const {url} of loaded.values())URL.revokeObjectURL(url)
     loaded.clear()
     document.removeEventListener('paste',paste)
     window.removeEventListener('pagehide',stop)
@@ -33,8 +194,11 @@ window.WAttachments=function({db,form,timeline,resize}){
     if(!blob?.size||blob.size>8388608){warning.textContent='Выберите непустой файл до 8 МБ.';return}
     warning.textContent=''
     file=blob;preview=URL.createObjectURL(blob)
-    draft.innerHTML=`${blob.type.startsWith('image/')?'<img alt="Вложение">':'<audio controls></audio>'}<button type="button" class="icon-btn" title="Убрать вложение" aria-label="Убрать вложение">${icon('close')}</button>`
-    draft.firstElementChild.src=preview
+    if(blob.type.startsWith('image/')){
+      draft.innerHTML='<img alt="Вложение">'
+      draft.firstElementChild.src=preview
+    }else voicePlayer(draft,blob,preview,null)
+    draft.insertAdjacentHTML('beforeend',`<button type="button" class="icon-btn remove-draft" title="Убрать вложение" aria-label="Убрать вложение">${icon('close')}</button>`)
     draft.lastElementChild.onclick=()=>{if(!form.busy)reset()}
     resize()
   }
@@ -56,6 +220,7 @@ window.WAttachments=function({db,form,timeline,resize}){
       warning.textContent='Для записи голоса откройте сайт по HTTPS в браузере с поддержкой микрофона.';return
     }
     warning.textContent=''
+    active?.pause()
     waiting=true;resize()
     try{
       const live=await navigator.mediaDevices.getUserMedia({audio:true})
@@ -103,24 +268,25 @@ window.WAttachments=function({db,form,timeline,resize}){
   }
   async function fill(node,row){
     const path=row.attachment
-    if(!path||closed||node.firstElementChild?.matches('button.photo,audio'))return
+    if(!path||closed||node.firstElementChild?.matches('button.photo,.voice-note'))return
     try{
       if(!loaded.has(path)){
         if(!fetching.has(path))fetching.set(path,db.attachment(path).then(blob=>{
-          if(!closed)loaded.set(path,URL.createObjectURL(blob))
+          if(!closed)loaded.set(path,{blob,url:URL.createObjectURL(blob)})
         }).finally(()=>fetching.delete(path)))
         await fetching.get(path)
       }
-      if(closed||!node.isConnected)return
+      if(closed||!node.isConnected||node.firstElementChild?.matches('button.photo,.voice-note'))return
+      const {blob,url}=loaded.get(path)
       const bottom=timeline.scrollHeight-timeline.clientHeight-timeline.scrollTop<80
       const follow=()=>{if(bottom&&!closed)timeline.scrollTop=timeline.scrollHeight}
       if(row.kind==='voice'){
-        node.innerHTML='<audio controls preload="metadata" aria-label="Голосовое сообщение"></audio>'
-        node.firstChild.src=loaded.get(path)
+        node.replaceChildren()
+        voicePlayer(node,blob,url,row)
       }else{
         node.innerHTML='<button class="photo" data-act="light" title="Открыть изображение"><img alt="Изображение в сообщении"></button>'
         const img=node.querySelector('img')
-        img.onload=follow;img.src=loaded.get(path)
+        img.onload=follow;img.src=url
       }
       follow()
     }catch{
@@ -133,7 +299,7 @@ window.WAttachments=function({db,form,timeline,resize}){
       form.busy=busy
       browse.disabled=busy||recording||waiting
       mic.disabled=busy||waiting
-      const remove=draft.querySelector('button')
+      const remove=draft.querySelector('.remove-draft,.rec-clock + button')
       if(remove)remove.disabled=busy
     }}
 }

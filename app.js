@@ -724,7 +724,6 @@
   })
   window.addEventListener('scroll',()=>{if(!menu.hidden)popupClose()},{passive:true})
   window.addEventListener('resize',()=>{if(!menu.hidden)popupClose()})
-  window.addEventListener('popstate',()=>go(readRoute(),null).catch(fail))
   function banner(){
     $('#updates').innerHTML=pending.size?`<button data-act="fresh" class="primary">${icon('up',17)}Показать новые посты (${pending.size})</button>`:''
   }
@@ -802,6 +801,7 @@
         }})
     }
     $('#quick').innerHTML=composer()
+    window.addEventListener('popstate',()=>go(readRoute(),null).catch(fail))
     let initial=readRoute()
     const loginRequired=(initial.following||['alerts','bookmarks','messages'].includes(initial.mode))&&!me
     if(loginRequired)initial={mode:'home'}

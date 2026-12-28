@@ -40,6 +40,7 @@
     feed:'M6 3h12q3 0 3 3v12q0 3-3 3H6q-3 0-3-3V6q0-3 3-3ZM7 8h10M7 12h10M7 16h6',
     more:'M5 12h.1m6.9 0h.1m6.9 0h.1'
   }
+  paths.review=paths.shield
   const badges = {
     google:'<path fill="#4285F4" d="M22.6 12.2c0-.8-.1-1.5-.2-2.2H12v4.3h6a5.1 5.1 0 0 1-2.2 3.3v2.8h3.6c2.1-2 3.2-4.8 3.2-8.2Z"/><path fill="#34A853" d="M12 23c3 0 5.6-1 7.4-2.6l-3.6-2.8c-3.5 2.3-8.4.8-9.9-3.5H2.2V17A11 11 0 0 0 12 23Z"/><path fill="#FBBC05" d="M5.9 14.1a7 7 0 0 1 0-4.2V7H2.2a11 11 0 0 0 0 10Z"/><path fill="#EA4335" d="M12 5.4c1.7 0 3.2.6 4.4 1.7L19.6 4A11 11 0 0 0 2.2 7l3.7 2.9A6.5 6.5 0 0 1 12 5.4Z"/>',
     twitch:'<path fill="#a970ff" d="M5 1 1 5v15h5v4l4-4h4l8-8V1Z"/><path fill="#fff" d="M6 3h14v8l-4 4h-3l-3 3v-3H6Z"/><path stroke="#9146ff" stroke-width="2" d="M12 6v5m4-5v5"/>',

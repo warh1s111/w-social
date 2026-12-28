@@ -5,6 +5,7 @@
   const feed=$('#feed'), dialog=$('#dialog'), menu=$('#popup'), search=$('#search')
   const escape=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
   const count=v=>[...v].length
+  const postLimit=()=>me?.is_owner?20000:500
   const fmt=n=>n>=1000000?(n/1000000).toFixed(1).replace('.0','').replace('.',',')+' млн':n>=1000?(n/1000).toFixed(1).replace('.0','').replace('.',',')+' тыс.':String(n||0)
   const noun=n=>n%100>10&&n%100<15?'постов':n%10===1?'пост':[2,3,4].includes(n%10)?'поста':'постов'
   const when=dt=>{
@@ -31,6 +32,7 @@
   }
   function fail(err) {
     const messages={
+      w_post_too_long:'Максимум символов в посте — '+postLimit().toLocaleString('ru')+'.',
       w_abuse:'Уберите угрозы и оскорбления из текста.',
       w_spam:'Похоже на спам. Проверьте текст и количество ссылок.',
       w_tags:'В одной записи можно отметить до 8 человек.',
@@ -100,8 +102,15 @@
     if(p.media_type==='image')return `<button class="photo" data-act="light" title="Открыть фотографию"><img src="${url}" alt="Фотография из поста @${escape(p.author.handle)}" loading="lazy" referrerpolicy="no-referrer"></button>`
     return `<div class="movie"><video playsinline controls preload="metadata" ${url==='wave.mp4'||url.startsWith('data:video/')?'poster="wave.jpg"':''} src="${url}"></video>${btn('videoLight','Развернуть видео','expand',18)}</div>`
   }
+  function postText(p,full=false){
+    if(!p.content)return ''
+    const body=rich(p.content,p.mentions)
+    if(full||count(p.content)<=500)return `<div class="text">${body}</div>`
+    const short=[...p.content].slice(0,480).join('').split('\n',9).join('\n').trimEnd()
+    return `<div class="text"><span class="excerpt">${escape(short)}…</span><span class="full-text" hidden>${body}</span><button type="button" class="subtle" data-act="toggleText" aria-expanded="false">Показать полностью</button></div>`
+  }
   function quote(p){
-    return `<div class="quote" data-quote="${p.id}">${author(p.author,p.created_at,32)}<div class="text">${rich(p.content,p.mentions)}</div>${media(p)}${extra.poll(p)}<button type="button" class="subtle" data-act="open" data-val="${p.id}">Открыть пост ${icon('next',14)}</button></div>`
+    return `<div class="quote" data-quote="${p.id}">${author(p.author,p.created_at,32)}${postText(p)}${media(p)}${extra.poll(p)}<button type="button" class="subtle" data-act="open" data-val="${p.id}">Открыть пост ${icon('next',14)}</button></div>`
   }
   function metrics(p){
     const counter=(act,title,ico,n,active)=>`<button class="metric ${act} ${active?'active':''}" data-act="${act}" title="${title}" aria-label="${title}" ${active!=null?'aria-pressed="'+!!active+'"':''}>${icon(ico,20)}<span>${fmt(n)}</span></button>`
@@ -119,7 +128,7 @@
       ${route.mode==='profile'&&row.is_pinned?`<div class="caption">${icon('pin',15)} Закреплено</div>`:''}
       ${repost?`<button class="caption" data-act="author" data-val="${escape(row.author.handle)}">${icon('repeat',16)} Репостнул @${escape(row.author.handle)}</button>`:''}
       <div class="posthead">${author(p.author,p.created_at)}${btn('more','Меню поста','more',23)}</div>
-      ${p.content?`<div class="text">${rich(p.content,p.mentions)}</div>`:''}
+      ${postText(p,route.mode==='post')}
       ${media(p)}${extra.poll(p)}${p.original?quote(p.original):''}
       <div class="metrics">${metrics(p)}</div>
       <section class="thread" hidden></section>
@@ -254,7 +263,7 @@
         ${btn('emoji','Вставить эмодзи','smile',21)}
         <input hidden type="file" accept="image/jpeg,image/png,image/webp,image/gif">
         <input hidden type="file" accept="video/mp4,video/webm">
-        <small class="remaining"></small><span class="meter" role="meter" aria-label="Символов" aria-valuenow="0" aria-valuemin="0" aria-valuemax="500"></span>
+        <small class="remaining"></small><span class="meter" role="meter" aria-label="Символов" aria-valuenow="0" aria-valuemin="0" aria-valuemax="${postLimit()}" title="0 / ${postLimit()}"></span>
         <span class="rule"></span><button class="primary send" type="submit" ${me?'disabled':''}>Запостить</button>
       </div><div class="form-warning" role="status"></div></form>`
   }
@@ -264,7 +273,7 @@
     $('textarea',dialog).focus()
   }
   function updateForm(f) {
-    const field=$('textarea',f),len=count(field.value),cap=f.matches('.composer')?500:300
+    const field=$('textarea',f),len=count(field.value),cap=f.matches('.composer')?postLimit():300
     field.style.height='auto'
     field.style.height=field.scrollHeight+'px'
     const canPost=!!field.value.trim()||!!f.file
@@ -273,11 +282,12 @@
     if(meter){
       meter.setAttribute('aria-valuenow',Math.min(cap,len))
       meter.style.setProperty('--value',Math.min(1,len/cap)+'turn')
-      meter.style.setProperty('--ink',len>=480?'#ef4444':len>=440?'#eab308':'#aaaab4')
+      meter.style.setProperty('--ink',len>=cap-20?'#ef4444':len>=cap-60?'#eab308':'#aaaab4')
       meter.title=len+' / '+cap
     }
     const counter=$('.remaining',f)
-    counter.textContent=len>=cap-60?cap-len:''
+    counter.textContent=len>=cap-60||(cap>500&&len>0)?cap-len:''
+    counter.title='Осталось символов: '+(cap-len)
     counter.style.color=len>cap?'#ef4444':''
   }
   function attach(f,file){
@@ -328,7 +338,7 @@
     }
     if(needLogin()||f.sending)return
     const input=$('textarea',f),body=input.value.trim(),reply=f.matches('.reply-form')
-    if((!body&&!f.file)||count(input.value)>(reply?300:500))return
+    if((!body&&!f.file)||count(input.value)>(reply?300:postLimit()))return
     community.clear();popupClose()
     f.sending=true;updateForm(f)
     const button=$('[type=submit]',f),label=button.textContent
@@ -668,6 +678,15 @@
       case 'settings':return personal.settings()
       case 'profile':return go({mode:k,handle:me.handle})
       case 'author':return go({mode:'profile',handle:v.toLowerCase()})
+      case 'toggleText':{
+        const box=el.closest('.text'),expand=el.getAttribute('aria-expanded')!=='true'
+        $('.excerpt',box).hidden=expand
+        $('.full-text',box).hidden=!expand
+        el.setAttribute('aria-expanded',String(expand))
+        el.textContent=expand?'Свернуть':'Показать полностью'
+        if(!expand&&box.getBoundingClientRect().top<0)box.scrollIntoView({block:'center'})
+        break
+      }
       case 'open':return go({mode:'post',post:v})
       case 'back':if(history.state?.w)return history.back();return go({mode:'home'})
       case 'tab':return go({...route,video:v==='video',following:v==='following'})

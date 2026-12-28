@@ -1,6 +1,9 @@
 'use strict';
 (() => {
   const paths = {
+    poll:'M3 5h1m4 0h9M3 12h1m4 0h13M3 19h1m4 0h6',
+    flag:'M5 22V3m0 1q4-3 8-1t7 0v11q-3 2-7 0t-8 1',
+    expand:'M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6',
     alerts:'M6 9a6 6 0 0 1 12 0c0 6 3 6 3 8H3c0-2 3-2 3-8Zm4 11a2.5 2.5 0 0 0 4 0',
     mic:'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 11a7 7 0 0 0 14 0m-7 7v4m-3 0h6',
     stop:'M6 6h12v12H6z',

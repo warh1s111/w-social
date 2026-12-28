@@ -31,7 +31,7 @@ window.WFollows=function({db,me,dialog,modal,ava,author,info,rich,escape,toast,f
       <div class="cover">${safeURL(a.cover_url)?`<img src="${escape(safeURL(a.cover_url))}" alt="Обложка профиля" referrerpolicy="no-referrer">`:''}</div>
       <div class="profile-actions">${ava(a,78)}<div class="profile-controls">${control}</div></div>
       <div class="profile-identity">${info(a)}</div>
-      ${!mine&&a.accept_messages===false?'<span class="dm-closed">Личные сообщения закрыты</span>':''}
+      ${!mine&&a.accept_messages===false?'<span class="dm-closed">Личные сообщения закрыты</span>':!mine&&me&&!(a.followed&&a.follows_me)?'<span class="dm-closed">Написать можно после взаимной подписки</span>':''}
       <div class="text">${rich(a.bio)}</div>
       <div class="social-counts">${stat('following',a.following_count)}${stat('followers',a.follower_count)}</div>
       ${community.controls(a)}

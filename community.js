@@ -101,6 +101,7 @@ window.WCommunity=function({db,me,feed,dialog,modal,escape,ava,info,when,go,toas
   function controls(a){
     if(!me?.is_owner)return ''
     if(me.id===a.id)return `<div class="owner-tools">${icon('shield',19)}<span>Режим админа</span>
+      <button class="block-list" data-act="review">Панель модератора</button>
       ${me.admin?'<button class="block-list" data-act="blocks">Блокировки</button>':''}
       <button class="mode-switch" role="switch" aria-label="Режим админа" aria-checked="${!!me.admin}" data-act="mode"></button></div>`
     if(!me.admin)return ''

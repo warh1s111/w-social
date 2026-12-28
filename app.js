@@ -19,7 +19,7 @@
   const authRoute=()=>new URLSearchParams(location.hash.slice(1)).get('error_description')
   const oauthError=authRoute()||new URLSearchParams(location.search).get('error_description')
   const labels={alerts:'Уведомления',home:'Главная',media:'Обзор / Медиа',messages:'Сообщения',settings:'Настройки',bookmarks:'Закладки',profile:'Профиль',search:'Поиск',post:'Пост'}
-  let personal,follows,community
+  let personal,follows,community,extra
   let route={},db,me,timer,epoch=0,last=null,busy=false,more=false,lookupTimer,sidebarTimer
   let tags=[],members=[],expanded=new Set(),pending=new Set(),posts=new Map(),modeBeforeSearch=null
   function toast(message,error=false){
@@ -38,7 +38,7 @@
       w_rate:'Слишком много публикаций за минуту. Попробуйте чуть позже.',
       wrong_parent:'Исходный ответ удалён. Отмените выбор и напишите новый ответ.'
     }
-    const reason=Object.hasOwn(messages,err?.message)&&messages[err.message]
+    const reason=window.WReason(err)||(Object.hasOwn(messages,err?.message)&&messages[err.message])
     if(reason){
       const warning=dialog.open&&$('.composer .form-warning',dialog)
       if(warning)warning.textContent=reason
@@ -82,7 +82,7 @@
   function ava(a,size=44){
     const src=safeURL(a?.avatar_url),i=a?.portrait
     const bg=Number.isInteger(i)?`background-position:${i%3*50}% ${Math.floor(i/3)*50}%`:''
-    return `<span class="avatar ${bg?'sample':''}" style="--s:${size}px;${bg}">${bg?'':escape(a?.username?.[0]?.toUpperCase()||'W')}${src?`<img src="${escape(src)}" referrerpolicy="no-referrer" alt="">`:''}</span>`
+    return `<span data-person="${escape(a?.id)}" class="avatar ${bg?'sample':''} ${extra?.online(a?.id)?'is-online':''}" style="--s:${size}px;${bg}">${bg?'':escape(a?.username?.[0]?.toUpperCase()||'W')}${src?`<img src="${escape(src)}" referrerpolicy="no-referrer" alt="">`:''}<i class="online-mark" title="В сети" aria-label="В сети"></i></span>`
   }
   document.addEventListener('error',e=>{if(e.target.matches?.('.avatar img'))e.target.remove()},true)
   const verified=a=>a.is_owner?`<span class="badge gold" title="Владелец W" aria-label="Владелец W">${icon('owner',18)}</span>`:a.is_verified?`<span class="badge" title="Подтверждённый профиль">${icon('verified',17)}</span>`:''
@@ -98,10 +98,10 @@
     const url=escape(safeURL(p.media_url))
     if(!url)return ''
     if(p.media_type==='image')return `<button class="photo" data-act="light" title="Открыть фотографию"><img src="${url}" alt="Фотография из поста @${escape(p.author.handle)}" loading="lazy" referrerpolicy="no-referrer"></button>`
-    return `<div class="movie"><video playsinline controls preload="metadata" ${url==='wave.mp4'||url.startsWith('data:video/')?'poster="wave.jpg"':''} src="${url}"></video></div>`
+    return `<div class="movie"><video playsinline controls preload="metadata" ${url==='wave.mp4'||url.startsWith('data:video/')?'poster="wave.jpg"':''} src="${url}"></video>${btn('videoLight','Развернуть видео','expand',18)}</div>`
   }
   function quote(p){
-    return `<div class="quote" data-quote="${p.id}">${author(p.author,p.created_at,32)}<div class="text">${rich(p.content,p.mentions)}</div>${media(p)}<button class="subtle" data-act="open" data-val="${p.id}">Открыть пост ${icon('next',14)}</button></div>`
+    return `<div class="quote" data-quote="${p.id}">${author(p.author,p.created_at,32)}<div class="text">${rich(p.content,p.mentions)}</div>${media(p)}${extra.poll(p)}<button type="button" class="subtle" data-act="open" data-val="${p.id}">Открыть пост ${icon('next',14)}</button></div>`
   }
   function metrics(p){
     const counter=(act,title,ico,n,active)=>`<button class="metric ${act} ${active?'active':''}" data-act="${act}" title="${title}" aria-label="${title}" ${active!=null?'aria-pressed="'+!!active+'"':''}>${icon(ico,20)}<span>${fmt(n)}</span></button>`
@@ -120,12 +120,13 @@
       ${repost?`<button class="caption" data-act="author" data-val="${escape(row.author.handle)}">${icon('repeat',16)} Репостнул @${escape(row.author.handle)}</button>`:''}
       <div class="posthead">${author(p.author,p.created_at)}${btn('more','Меню поста','more',23)}</div>
       ${p.content?`<div class="text">${rich(p.content,p.mentions)}</div>`:''}
-      ${media(p)}${p.original?quote(p.original):''}
+      ${media(p)}${extra.poll(p)}${p.original?quote(p.original):''}
       <div class="metrics">${metrics(p)}</div>
       <section class="thread" hidden></section>
     </article>`
   }
   function reflect(p,animate=false){
+    if(p.poll_options)extra.repaint(p)
     posts.set(p.id,p)
     for(const card of all('article[data-id="'+p.id+'"]')){
       $('.metrics',card).innerHTML=metrics(p)
@@ -181,6 +182,7 @@
   function chrome(){
     const items=['home','media','alerts','messages','bookmarks','profile']
     if(me)items.push('settings')
+    if(me?.is_owner){items.push('review');labels.review='Модерация'}
     document.body.classList.toggle('admin-active',!!me?.admin)
     $('#navigation').innerHTML=items.map(k=>`<button data-act="${k}" aria-label="${labels[k]}" title="${labels[k]}" ${route.mode===k?'aria-current="page"':''}>${icon(k,24)}<span>${labels[k]}</span>${k==='alerts'?'<b id="alert-count" hidden></b>':k==='messages'?'<b id="unread" hidden></b>':''}</button>`).join('')
     personal?.badge();community?.badge()
@@ -197,6 +199,7 @@
     document.title=(route.following?'Подписки':labels[route.mode])+' — W'
     if(document.activeElement!==search)search.value=route.q||''
     $('#quick').hidden=route.mode!=='home'||!!route.following
+    extra.drawPin()
   }
 
   function popupClose(){menu.hidden=true;menu.innerHTML='';$('.inline-emoji')?.remove()}
@@ -222,6 +225,7 @@
   }
   dialog.onclose=()=>{if(!dialog.open)cleanDialog()}
   dialog.addEventListener('click',e=>{if(e.target===dialog){
+    if(dialog.classList.contains('lightbox')){dialog.close();return}
     const r=dialog.getBoundingClientRect()
     if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close()
   }})
@@ -241,11 +245,12 @@
   function needLogin(){if(me)return false;auth();return true}
   function composer(quoted){
     return `<form class="composer panel" data-ref="${quoted?.id||''}">
-      <div class="write">${ava(me,44)}<textarea aria-label="Текст поста" placeholder="Что нового?" rows="1" ${me?'':'readonly'}></textarea></div>
+      <div class="write">${ava(me,44)}<textarea aria-label="Текст поста" aria-description="Можно вставить картинку из буфера обмена" placeholder="Что нового?" rows="1" ${me?'':'readonly'}></textarea></div>
       <div class="preview"></div>${quoted?quote(quoted):''}
       <div class="tools">
         ${btn('uploadImage','Добавить фото','image',21)}
         ${btn('uploadVideo','Добавить видео','video',22)}
+        ${quoted?'':btn('makePoll','Добавить опрос','poll',21)}
         ${btn('emoji','Вставить эмодзи','smile',21)}
         <input hidden type="file" accept="image/jpeg,image/png,image/webp,image/gif">
         <input hidden type="file" accept="video/mp4,video/webm">
@@ -276,9 +281,12 @@
     counter.style.color=len>cap?'#ef4444':''
   }
   function attach(f,file){
+    const warning=$('.form-warning',f)
     if(file&&(!['image/jpeg','image/webp','image/gif','image/png','video/mp4','video/webm'].includes(file.type)||file.size>30*1024*1024||file.size===0)){
-      toast('Выберите фото или видео до 30 МБ',true);return
+      warning.textContent='Выберите изображение PNG, JPEG, WebP, GIF или видео MP4, WebM до 30 МБ.'
+      return
     }
+    warning.textContent=''
     if(f.previewURL)URL.revokeObjectURL(f.previewURL)
     f.file=file
     f.previewURL=file?URL.createObjectURL(file):null
@@ -288,6 +296,16 @@
   document.addEventListener('change',e=>{
     if(e.target.type!=='file'||!e.target.files.length||!e.target.closest('.composer'))return
     attach(e.target.form,e.target.files[0]);e.target.value=''
+  })
+  document.addEventListener('paste',e=>{
+    if(e.defaultPrevented||!me||!e.target.matches?.('.composer textarea'))return
+    const f=e.target.form,data=e.clipboardData
+    if(!data||f.sending||e.target.readOnly)return
+    const image=Array.from(data.files||[]).find(file=>file.type.startsWith('image/'))
+      ||Array.from(data.items||[]).find(item=>item.kind==='file'&&item.type.startsWith('image/'))?.getAsFile()
+    if(!image)return
+    e.preventDefault()
+    attach(f,image)
   })
   document.addEventListener('input',e=>{if(e.target.matches('.composer textarea,.reply-form textarea')){updateForm(e.target.form);community.suggest(e.target);const warn=$('.form-warning',e.target.form);if(warn)warn.textContent=''}})
   document.addEventListener('submit',async e=>{
@@ -323,7 +341,11 @@
         await Promise.all([showReplies(card,false,false,created.id),refresh(card.dataset.id)])
       } else {
         const ref=f.dataset.ref||null
-        const post=await db.create(body,f.file,ref)
+        const poll=extra.options(f),file=f.file
+        await extra.validate(file)
+        const post=await db.create(body,file,ref,poll)
+        $('.poll-editor',f)?.remove()
+        input.placeholder='Что нового?'
         input.value='';attach(f,null)
         if(dialog.open)dialog.close()
         await go({mode:'home'})
@@ -485,7 +507,7 @@
       const admin=me?.admin&&c.user_id!==me.id
       html+=`<div class="answer ${depth?'nested':''} ${c.id===focusId?'highlight':''}" data-cid="${c.id}" style="--level:${Math.min(depth,3)}">
         <div class="posthead">${author(c.author,c.created_at,33,false)}
-        ${c.user_id===me?.id||admin?btn(admin?'moderateReply':'delReply','Удалить ответ','trash',16,'icon-btn','data-val="'+c.id+'"'):''}</div>
+        ${c.user_id===me?.id?btn('delReply','Удалить ответ','trash',16,'icon-btn','data-val="'+c.id+'"'):btn('replyMenu','Действия с ответом','more',18,'icon-btn','data-val="'+c.id+'"')}</div>
         ${parent?`<button class="reply-ref" data-act="jumpReply" data-val="${parent.id}">В ответ @${escape(parent.author.handle)}</button>`:''}
         <div class="text">${rich(c.content,c.mentions)}</div>
         <button class="answer-back" data-act="replyTo" data-val="${c.id}">${icon('chat',14)} Ответить</button>
@@ -590,6 +612,18 @@
     const row=card?posts.get(card.dataset.row):null
     if(['like','save','repost','compose','uploadImage','uploadVideo','emoji','bookmarks','profile','quote','redo','settings','messages','contact'].includes(k)&&needLogin())return
     switch(k) {
+      case 'makePoll':if(!needLogin())extra.editPoll(f);break
+      case 'vote':return extra.vote(el)
+      case 'globalPin':return extra.pinPost(p)
+      case 'collapsePin':return extra.collapse()
+      case 'review':return extra.review()
+      case 'messageMenu':return personal?.messageMenu(el)
+      case 'reportPost':return extra.report('post',v)
+      case 'reportReply':return extra.report('comment',v)
+      case 'replyMenu':
+        selected=p
+        popup(el,action('reportReply','Пожаловаться','flag',v)+(me?.admin?action('moderateReply','Удалить ответ','trash',v,'danger'):''))
+        break
       case 'alerts':return go({mode:'alerts'})
       case 'moreAlerts':return community.alerts(true)
       case 'alertPost':return go({mode:'post',post:v,comment:el.dataset.comment||null})
@@ -619,11 +653,11 @@
       }
       case 'cancelReply':resetParent($('.reply-form',card));break
       case 'moderateReply':{
-        const post=p
+        const post=p,thread=card||$('article[data-id="'+post.id+'"]')
         modal('Удалить чужой ответ?','<p>Вложенные ответы сохранятся.</p><div class="confirm"><button class="subtle" data-act="close">Отмена</button><button class="primary confirm-reply">Удалить</button></div>','confirm-box')
         $('.confirm-reply',dialog).onclick=async()=>{
           dialog.close()
-          try{await db.removeReply(v);await showReplies(card,false);await refresh(post.id)}catch(err){fail(err)}
+          try{await db.removeReply(v);if(thread)await showReplies(thread,false);await refresh(post.id)}catch(err){fail(err)}
         }
         break
       }
@@ -673,7 +707,11 @@
       case 'older':return showReplies(card,false,true)
       case 'delReply':await db.removeReply(v);await showReplies(card,false);return refresh(p.id)
       case 'like':case 'save':return react(p,k==='like')
-      case 'share':return copy(href({post:p.id}),'Ссылка скопирована')
+      case 'share':
+        selected=p
+        popup(el,action('forward','Переслать в ЛС','messages')+action('copyLink','Скопировать ссылку','copy'))
+        break
+      case 'forward':return extra.forward(p)
       case 'repost':
         selected=p
         popup(el,action('redo',p.my_repost?'Отменить репост':'Сделать репост','repeat')+action('quote','Цитировать','quote'))
@@ -701,7 +739,8 @@
         const mine=selected.user_id===me?.id
         const options=mine? action('pin',selected.is_pinned?'Открепить от профиля':'Закрепить в профиле','pin')+action('delete','Удалить пост','trash','','danger')
           :(p.content?action('copyText','Скопировать текст','copy'):action('copyLink','Скопировать ссылку','copy'))+action('author','Перейти к автору','profile',p.author.handle)
-        popup(el,options+(!mine&&me?.admin?action('delete','Удалить пост','trash','','danger')+action('block','Блокировка автора','shield',selected.user_id):''))
+        const global=mine&&me?.is_owner&&!selected.repost_of?action('globalPin',extra.isPinned(selected.id)?'Открепить от общей ленты':'Закрепить в общей ленте','pin'):''
+        popup(el,global+options+(!mine?action('reportPost','Пожаловаться','flag',selected.id):'')+(!mine&&me?.admin?action('delete','Удалить пост','trash','','danger')+action('block','Блокировка автора','shield',selected.user_id):''))
         break
       }
       case 'copyText':return copy(p.content,'Текст скопирован')
@@ -726,6 +765,15 @@
         }finally{el.disabled=false}
         break
       }
+      case 'videoLight':{
+        const from=$('video',el.parentElement),position=from.currentTime
+        from.pause()
+        modal('Видео',`<video src="${escape(from.src)}" controls autoplay playsinline></video>`,'lightbox')
+        const player=$('video',dialog)
+        player.currentTime=position
+        dialog.addEventListener('close',()=>{if(from.isConnected)from.currentTime=player.currentTime},{once:true})
+        break
+      }
       case 'light':{
         const src=$('img',el).src
         modal('Фотография',`<img src="${escape(src)}" alt="Фотография в полном размере" referrerpolicy="no-referrer">`,'lightbox')
@@ -746,6 +794,20 @@
   }
   const queue=new Map()
   function change({table,event,row}){
+    if(table==='w_pin'){extra?.loadPin();return}
+    if(table==='w_signals'){
+      extra?.loadPin()
+      if(row.topic==='post'&&$('article[data-id="'+row.subject+'"],[data-quote="'+row.subject+'"]')){
+        db.card(row.subject).then(post=>{if(!post)discard(row.subject)}).catch(fail)
+      }
+      if(row.topic==='comment')for(const el of all('.answer[data-cid="'+row.subject+'"]')){
+        const card=el.closest('article')
+        showReplies(card,false).catch(fail);refresh(card.dataset.id).catch(fail)
+      }
+      return
+    }
+    if(table==='w_dm_removed'){personal?.change('REMOVE',{id:row.message_id});return}
+    if(table==='w_typing'){personal?.showTyping(row);return}
     if(table==='check-feed'){
       if(!db||busy||route.mode!=='home')return
       const turn=epoch
@@ -759,7 +821,7 @@
       })
     }
     if(table==='w_alerts'){community?.changed(event);return}
-    if(table==='follows'){follows?.changed(row);return}
+    if(table==='follows'){follows?.changed(row);personal?.permissions().catch(fail);return}
     if(table==='direct_messages'){personal?.change(event,row);return}
     if(table==='posts'){
       if(event==='INSERT'){
@@ -780,6 +842,7 @@
         updateSide()
       } else if(event==='UPDATE'&&posts.has(row.id)){
         const p=posts.get(row.id)
+        if(p.poll_options&&row.poll_counts){p.poll_counts=row.poll_counts;extra.repaint(p)}
         p.views_count=row.views_count
         all(`article[data-id="${row.id}"] .views span`).forEach(n=>n.textContent=fmt(row.views_count))
       }
@@ -806,6 +869,7 @@
       document.querySelector('.shell').innerHTML='<section class="blocked-wall"><img src="w.svg" width="48" alt="W"><h1>Аккаунт заблокирован</h1><p>Доступ к публикациям и личным сообщениям ограничен владельцем W.</p><button class="primary" data-act="logout">Выйти</button></section>'
       return
     }
+    extra=window.WFeatures({db,me,modal,dialog,escape,ava,info,btn,toast,fail,go,route:()=>route,media,updateForm,discard,needLogin})
     community=window.WCommunity({db,me,feed,dialog,modal,escape,ava,info,when,go,toast,fail,route:()=>route})
     follows=window.WFollows({db,me,dialog,modal,ava,author,info,rich,escape,toast,fail,safeURL,community,
       refreshTimeline:()=>{if(route.following)return go(route,null)}})

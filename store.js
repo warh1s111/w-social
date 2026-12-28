@@ -37,6 +37,10 @@ window.createCloud = async function (notify) {
   const logout=()=>result(db.auth.signOut({scope:'local'}))
   if(restricted)return {me,restricted,logout}
   const stream=db.channel('w-public')
+  for(const name of ['w_signals','w_pin']){
+    stream.on('postgres_changes',{event:'*',schema:'public',table:name},
+      msg=>notify({table:name,event:msg.eventType,row:msg.new}))
+  }
   for(const table of ['posts','likes','comments','follows']) {
     stream.on('postgres_changes',{event:'*',schema:'public',table},msg=>{
       const row=msg.eventType==='DELETE'?msg.old:msg.new
@@ -57,6 +61,10 @@ window.createCloud = async function (notify) {
     for(const event of ['INSERT','UPDATE']){
       inbox.on('postgres_changes',{event,schema:'public',table:'w_alerts',filter:'recipient=eq.'+uid},
         ({new:row})=>notify({table:'w_alerts',event,row}))
+    }
+    for(const [table,key] of [['w_typing','recipient_id'],['w_dm_removed','user_id']]){
+      inbox.on('postgres_changes',{event:'*',schema:'public',table,filter:key+'=eq.'+uid},
+        msg=>notify({table,event:msg.eventType,row:msg.new}))
     }
     inbox.subscribe(status=>{
       mailConnected=status==='SUBSCRIBED'
@@ -88,6 +96,33 @@ window.createCloud = async function (notify) {
   }
   return {
     me,profile,
+    online:()=>result(db.from('w_presence').select('user_id').limit(1000)),
+    heartbeat:()=>result(db.from('w_presence').upsert({user_id:uid})),
+    typing:(recipient_id,typing)=>result(db.from('w_typing').upsert({sender_id:uid,recipient_id,typing})),
+    removed:ids=>result(db.from('w_dm_removed').select('message_id').eq('user_id',uid).in('message_id',ids)),
+    async removeMessage(msg,everyone){
+      if(!everyone)return result(db.from('w_dm_removed').insert({message_id:msg.id}))
+      await result(db.from('direct_messages').delete().match({id:msg.id,sender_id:uid}).select('id').single())
+      if(msg.attachment)await chat.remove([msg.attachment])
+    },
+    friends:q=>{
+      const term=q.replace(/[^\p{L}\d_ -]/gu,'').trim().slice(0,80)
+      const contacts=db.from('w_social').select('*').match({followed:true,follows_me:true,accept_messages:true})
+      if(term)contacts.or('handle.ilike.*'+term+'*,username.ilike.*'+term+'*')
+      return result(contacts.order('handle').limit(50))
+    },
+    myMute:()=>result(db.from('w_mutes').select('until_at').eq('user_id',uid).maybeSingle()),
+    async pinned(){
+      const pin=await result(db.from('w_pin').select('post_id').maybeSingle())
+      return pin?.post_id?result(db.from('w_feed').select('*').eq('id',pin.post_id).maybeSingle()):null
+    },
+    setPin:post_id=>result(db.from('w_pin').upsert({slot:1,post_id})),
+    vote:(post_id,choice)=>result(db.from('w_votes').insert({post_id,choice})),
+    report:(kind,subject,reason)=>result(db.from('w_reports').insert({kind,subject,reason})),
+    review:()=>result(db.from('w_review').select('*').order('changed_at',{ascending:false})),
+    restore:(kind,subject)=>result(db.from('w_cases').update({state:'approved'}).match({kind,subject}).select('subject').single()),
+    mutes:()=>result(db.from('w_mutes').select('user_id,until_at,person:profiles(handle)').gt('until_at',new Date().toISOString())),
+    lift:user_id=>result(db.from('w_mutes').delete().eq('user_id',user_id)),
     async setMode(enabled){
       const mode=await result(db.from('w_admin_mode').update({enabled}).eq('user_id',uid).select('enabled').single())
       me.admin=mode.enabled
@@ -147,7 +182,7 @@ window.createCloud = async function (notify) {
     },
     thread:(peer_id,before)=>result(db.rpc('w_thread',{peer_id,before_date:before?.created_at??null,before_id:before?.id??null})),
     attachment:path=>result(chat.download(path)),
-    async sendMessage(recipient_id,body,file){
+    async sendMessage(recipient_id,body,file,shared_post=null){
       let attachment=null,kind=null
       if(file){
         const type=file.type.split(';')[0]
@@ -158,7 +193,7 @@ window.createCloud = async function (notify) {
         await result(chat.upload(attachment,file.slice(0,file.size,type),{contentType:type,upsert:false}))
       }
       try{
-        return await result(db.from('direct_messages').insert({sender_id:uid,recipient_id,body,attachment,kind}).select().single())
+        return await result(db.from('direct_messages').insert({sender_id:uid,recipient_id,body,attachment,kind,shared_post}).select().single())
       }catch(err){
         if(attachment&&err.code)await chat.remove([attachment])
         throw err
@@ -172,7 +207,10 @@ window.createCloud = async function (notify) {
       if(!['google','twitch'].includes(provider)) return
       await result(db.auth.signInWithOAuth({provider,options:{redirectTo}}))
     },
-    logout,
+    async logout(){
+      if(uid)await db.from('w_presence').delete().eq('user_id',uid)
+      return logout()
+    },
     feed: (route,last)=>route.following
       ?result(db.rpc('w_following_feed',{p_before:last?.created_at??null,p_cursor:last?.id??null}))
       :result(db.rpc('read_feed',{
@@ -183,7 +221,7 @@ window.createCloud = async function (notify) {
     people:()=>result(db.from('profiles').select('username,handle,avatar_url,provider,is_verified,is_owner').order('created_at',{ascending:false}).limit(15)),
     views:id=>result(db.rpc('increment_views',{post_id:id})),
     card:id=>result(db.from('w_feed').select('*').eq('id',id).maybeSingle()),
-    async create(content,file,repost_of=null) {
+    async create(content,file,repost_of=null,poll_options=null) {
       let path,media_url=null,media_type=null
       if(file) {
         const ext=file.type.split('/')[1].replace('jpeg','jpg')
@@ -193,7 +231,7 @@ window.createCloud = async function (notify) {
         media_type=file.type.startsWith('video/')?'video':'image'
       }
       try {
-        return await result(db.from('posts').insert({user_id:uid,content,repost_of,media_url,media_type}).select().single())
+        return await result(db.from('posts').insert({user_id:uid,content,repost_of,media_url,media_type,poll_options}).select().single())
       } catch(err) {
         if(path && err.code) await media.remove([path])
         throw err

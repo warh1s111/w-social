@@ -54,7 +54,7 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
         <small>До 40 символов. Латинские буквы, цифры и подчёркивание.</small>
       </label>
       <label>О себе<textarea name="bio" rows="3" placeholder="Расскажите о себе">${escape(me.bio)}</textarea><small class="bio-limit"></small></label>
-      <label class="privacy"><span>Принимать личные сообщения<small>Отключите, чтобы закрыть входящие. История сохранится.</small></span><input role="switch" type="checkbox" name="receive" ${me.accept_messages===false?'':'checked'}></label>
+      <label class="privacy"><span>Принимать личные сообщения<small>Только от взаимных подписчиков. При отключении история сохранится.</small></span><input role="switch" type="checkbox" name="receive" ${me.accept_messages===false?'':'checked'}></label>
       <div class="form-warning" role="status"></div>
       <div class="settings-buttons"><button type="button" data-act="close">Отмена</button><button type="submit" class="primary">Сохранить</button></div>
     </form>`,'settings-modal')
@@ -107,13 +107,13 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
         toast(result||'Профиль обновлён',!!result)
         await saved().catch(fail)
       }catch(err){
-        warn.textContent=err.code==='23505'?'Этот ник уже занят. Выберите другой.':'Не удалось сохранить профиль. Проверьте подключение и повторите.'
+        warn.textContent=err.code==='23505'?'Этот ник уже занят. Выберите другой.':window.WReason(err)||'Не удалось сохранить профиль. Проверьте подключение и повторите.'
       }finally{busy=false;submit.disabled=false;submit.textContent='Сохранить'}
     }
   }
 
   function leave(){
-    if(page){clearTimeout(page.timer);page.media?.close()}
+    if(page){stopTyping(page);clearTimeout(page.timer);clearTimeout(page.typingExpiry);clearInterval(page.check);page.media?.close()}
     page=null
     main.classList.remove('in-thread','in-inbox')
   }
@@ -135,9 +135,9 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
     const offset=append?p.offset:0
     const list=p.results
     if(q||p.newChat){
-      const peers=await db.contacts(q)
+      const peers=await db.friends(q)
       if(page!==p||iteration!==p.listVersion)return
-      list.innerHTML=peers.length?`<h3>${q?'Участники':'Кому написать'}</h3>`+peers.map(newContactRow).join(''):'<p class="dm-empty">Никого не нашли. Проверьте имя или ник.</p>'
+      list.innerHTML=peers.length?`<h3>Взаимные подписки</h3>`+peers.map(newContactRow).join(''):'<p class="dm-empty">Никого не нашли. Для новых сообщений нужна взаимная подписка и открытые ЛС.</p>'
       return
     }
     const rows=await db.conversations(offset)
@@ -190,7 +190,7 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
     try{
       await db.markRead(p.peer,ids)
       for(const id of ids){
-        p.items.get(id).is_read=true
+        if(p.items.has(id))p.items.get(id).is_read=true
         box.querySelector('[data-id="'+id+'"]')?.removeAttribute('data-unseen')
       }
       await unread()
@@ -201,6 +201,7 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
     const box=p.timeline,oldTop=box.scrollTop,oldHeight=box.scrollHeight
     const bottom=oldHeight-oldTop-box.clientHeight<70
     for(const row of rows){
+      if(p.removed.has(row.id))continue
       const other=row.sender_id===me.id?row.recipient_id:row.sender_id
       if(other!==p.peer)continue
       const old=p.items.get(row.id)
@@ -216,7 +217,8 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
       prev=day
       const voice=msg.kind==='voice'&&msg.attachment
       html+=`<div class="bubble ${mine?'mine':'theirs'}${voice?' has-voice':''}${msg.body?' has-caption':''}" data-id="${escape(msg.id)}" ${!mine&&!msg.is_read?'data-unseen':''}>
-        ${msg.attachment?'<div class="dm-asset">Загрузка…</div>':''}<span>${escape(msg.body)}</span><small>${stamp(msg.created_at)}${mine?`<span class="receipt" title="${msg.is_read?'Прочитано':'Отправлено'}">${icon('check',13)}${msg.is_read?icon('check',13):''}</span>`:''}</small>
+        ${msg.attachment?'<div class="dm-asset">Загрузка…</div>':''}${msg.shared_post?`<button class="shared-post" data-act="open" data-val="${escape(msg.shared_post)}">${icon('feed',20)}<span>Пост в W</span>${icon('next',16)}</button>`:`<span>${escape(msg.body)}</span>`}
+        <small>${btn('messageMenu','Действия с сообщением','more',16,'dm-more')}${stamp(msg.created_at)}${mine?`<span class="receipt" title="${msg.is_read?'Прочитано':'Отправлено'}">${icon('check',13)}${msg.is_read?icon('check',13):''}</span>`:''}</small>
       </div>`
     }
     const assets=new Map([...box.querySelectorAll('.dm-asset')].map(n=>[n.parentElement.dataset.id,n]))
@@ -228,6 +230,15 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
       p.media.fill(old||node,p.items.get(id))
     }
     if(playing?.isConnected&&playing.paused)playing.play().catch(()=>{})
+    for(const node of box.querySelectorAll('.shared-post')){
+      const id=node.dataset.val
+      if(!p.cards.has(id))p.cards.set(id,db.card(id).catch(()=>null))
+      p.cards.get(id).then(post=>{
+        if(!node.isConnected)return
+        node.disabled=!post
+        $('span',node).textContent=post?'@'+post.author.handle+' · '+(post.content||'Медиа в W').slice(0,115):'Публикация недоступна'
+      })
+    }
     if(p.hasOlder)$('.earlier',box).onclick=guarded(async()=>{
       if(p.loading)return
       p.loading=true
@@ -244,13 +255,15 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
     main.classList.add('in-thread')
     head.innerHTML=`<div class="dm-header">${btn('messages','К диалогам','back')}<h1>Сообщения</h1></div>`
     feed.innerHTML='<div class="loader"></div>'
-    const [person,rows]=await Promise.all([db.contact(p.peer),db.thread(p.peer)])
+    const [person,rows]=await Promise.all([db.social(p.peer),db.thread(p.peer)])
     if(page!==p)return
     if(!person||person.id===me.id){feed.innerHTML='<p class="dm-empty">Собеседник не найден</p>';return}
     p.person=person
-    head.innerHTML=`<div class="dm-header">${btn('messages','К диалогам','back')}${author(person,null,38,false)}${demo?'<small>Демо</small>':''}</div>`
+    head.innerHTML=`<div class="dm-header">${btn('messages','К диалогам','back')}${author(person,null,38,false)}<small class="typing-status" role="status"></small></div>`
+    p.allowed=person.accept_messages!==false&&person.followed&&person.follows_me
+    p.cards=new Map();p.removed=new Set()
     feed.innerHTML=`<div class="timeline" role="log" aria-label="Переписка"></div>
-      ${person.accept_messages===false?'<p class="dm-disabled">Собеседник закрыл личные сообщения</p>':`<form class="dm-form">
+      ${!p.allowed?`<p class="dm-disabled">${person.accept_messages===false?'Собеседник закрыл личные сообщения':'Для отправки нужна взаимная подписка'} · <button class="subtle" data-act="author" data-val="${escape(person.handle)}">Профиль</button></p>`:`<form class="dm-form">
         <div class="dm-draft" aria-live="polite"></div><div class="dm-input">
         <input hidden type="file" accept="image/png,image/webp,image/jpeg">
         <button type="button" class="icon-btn pick-image" title="Прикрепить скриншот" aria-label="Прикрепить скриншот">${icon('image',20)}</button>
@@ -269,6 +282,7 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
     p.media=window.WAttachments({db,form,timeline:p.timeline,resize:()=>resize(),
       senderAvatar:row=>ava(!row||row.sender_id===me.id?me:p.person,42)})
     paint(p,rows,{force:true})
+    p.check=setInterval(()=>{if(!document.hidden)reconcile(p).catch(()=>{})},20000)
     if(p.waiting)sync(p).catch(fail)
     if(!form||page!==p)return
     const input=$('textarea',form),btnSend=$('[type=submit]',form),remaining=$('small',form),warn=$('.form-warning',form)
@@ -280,7 +294,8 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
       input.style.height='auto'
       input.style.height=Math.min(134,input.scrollHeight)+'px'
     }
-    input.oninput=resize
+    input.oninput=()=>{resize();if(input.value.trim())typing(p);else stopTyping(p)}
+    input.onblur=()=>stopTyping(p)
     input.onkeydown=e=>{
       if(e.key==='Enter'&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!e.isComposing){
         e.preventDefault()
@@ -291,7 +306,7 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
       e.preventDefault()
       const text=input.value.trim()
       if((!text&&!p.media.file)||p.media.busy||size(input.value)>2000||p.sending||page!==p)return
-      p.sending=true;resize();warn.textContent=''
+      stopTyping(p);p.sending=true;resize();warn.textContent=''
       const draft=input.value
       try{
         const msg=await db.sendMessage(p.peer,text,p.media.file)
@@ -301,9 +316,65 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
         paint(p,[msg],{force:true})
         input.focus({preventScroll:true})
       }catch(err){
-        warn.textContent=err.code==='42501'?'Получатель закрыл личные сообщения.':'Сообщение не отправлено. Проверьте подключение.'
+        warn.textContent=window.WReason(err)||(err.code==='42501'?'Проверьте взаимную подписку и настройки ЛС.':'Сообщение не отправлено. Проверьте подключение.')
       }finally{p.sending=false;resize()}
     }
+  }
+  function typing(p){
+    if(!p.lastType||Date.now()-p.lastType>1800){
+      p.lastType=Date.now();db.typing(p.peer,true).catch(()=>{})
+    }
+    clearTimeout(p.typeTimer)
+    p.typeTimer=setTimeout(()=>stopTyping(p),3200)
+  }
+  function stopTyping(p){
+    clearTimeout(p.typeTimer)
+    if(p.lastType){p.lastType=0;db.typing(p.peer,false).catch(()=>{})}
+  }
+  function showTyping(row){
+    const p=page,node=$('.typing-status',head)
+    if(!p?.allowed||p.peer!==row.sender_id||!node||row.recipient_id!==me.id)return
+    clearTimeout(p.typingExpiry)
+    node.textContent=row.typing?'печатает…':''
+    p.typingExpiry=setTimeout(()=>node.textContent='',4500)
+  }
+  function drop(p,id){
+    if(!p?.items||p!==page)return
+    p.removed.add(id)
+    if(p.items.delete(id)){
+      const audio=$('[data-id="'+id+'"] audio',p.timeline)
+      audio?.pause()
+      paint(p,[])
+    }
+  }
+  async function reconcile(p){
+    if(!p?.items||page!==p)return
+    const ids=[...p.items.keys()]
+    for(let i=0;i<ids.length;i+=75){
+      const gone=await db.removed(ids.slice(i,i+75))
+      for(const row of gone)drop(p,row.message_id)
+    }
+    await permissions()
+  }
+  async function permissions(){
+    const p=page
+    if(!p?.timeline)return
+    const a=await db.social(p.peer)
+    if(page===p&&a&&p.allowed!==(a.accept_messages!==false&&a.followed&&a.follows_me))await go({mode:'messages',peer:p.peer},null)
+  }
+  function messageMenu(el){
+    const p=page,msg=p?.items.get(el.closest('.bubble').dataset.id)
+    if(!msg)return
+    modal('Удалить сообщение?',`<div class="dm-options"><button data-scope="self">${icon('trash',19)}<span>Удалить у меня<small>У собеседника останется копия</small></span></button>
+      ${msg.sender_id===me.id?`<button data-scope="both">${icon('trash',19)}<span>Удалить у всех<small>Сообщение исчезнет из обоих диалогов</small></span></button>`:''}
+      <button data-act="close">Отмена</button></div>`,'confirm-box')
+    for(const button of dialog.querySelectorAll('[data-scope]'))button.onclick=guarded(async()=>{
+      const both=button.dataset.scope==='both'
+      dialog.close()
+      await db.removeMessage(msg,both)
+      drop(p,msg.id);await unread()
+      toast(both?'Удалено у всех':'Удалено у вас')
+    })
   }
   async function open(peer){
     const p=page={peer}
@@ -320,11 +391,13 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
     if(!p.peer){if(p.box&&!p.box.value&&!p.newChat)await drawList(p);return}
     if(!p.timeline){p.waiting=true;return}
     const rows=await db.thread(p.peer)
+    await reconcile(p)
     paint(p,rows)
   }
   function change(event,row){
     const p=page
-    if(p?.timeline&&row&&(row.sender_id===p.peer||row.recipient_id===p.peer)){
+    if(event==='REMOVE'){drop(p,row.id)}
+    else if(p?.timeline&&row&&(row.sender_id===p.peer||row.recipient_id===p.peer)){
       paint(p,[row])
     }else if(p?.peer&&!p.timeline)p.waiting=true
     clearTimeout(refreshTimer)
@@ -336,5 +409,5 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)change('SYNC')})
   dialog.addEventListener('close',()=>{if(page?.timeline)receipts(page).catch(fail)})
   unread().catch(fail)
-  return {settings,open,newChat,leave,change,badge}
+  return {settings,open,newChat,leave,change,badge,showTyping,permissions,messageMenu}
 }

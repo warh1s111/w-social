@@ -189,9 +189,19 @@ window.createDemo = async function(notify) {
       const graph=links(),side=kind==='followers'?1:0
       return graph.filter(pair=>pair[side]===id).slice(offset,offset+25).map(pair=>social(who(pair[1-side]),graph))
     },
+    nameStatus:async()=>({...me,...JSON.parse(localStorage.getItem(accountKey)||'{}'),server_time:new Date().toISOString()}),
     async saveProfile(changes,avatar,cover){
-      if(people.some(p=>p.id!==me.id&&p.handle===changes.handle))throw Object.assign(Error('handle'),{code:'23505'})
-      const saved={...changes,portrait:me.portrait,avatar_url:me.avatar_url,cover_url:me.cover_url}
+      const current=JSON.parse(localStorage.getItem(accountKey)||'{}')
+      const saved={username:me.username,handle:me.handle,portrait:me.portrait,avatar_url:me.avatar_url,cover_url:me.cover_url,...current,...changes}
+      const key=v=>v.normalize('NFKC').replace(/[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe0e\ufe0f\ufeff]/g,'').trim().replace(/\s+/g,' ').replace(/^[@ ]+/,'').toLowerCase()
+      for(const field of ['username','handle']){
+        if(saved[field]===(current[field]??me[field]))continue
+        if(Date.parse(current[field+'_after'])>Date.now())throw Error('w_'+field+'_wait')
+        const k=key(saved[field])
+        if(!k)throw Error('w_username_invalid')
+        if(people.some(p=>p.id!==me.id&&(key(p.username)===k||p.handle===k)))throw Error('w_'+field+'_taken')
+        saved[field+'_after']=new Date(Date.now()+(field==='username'?7:30)*86400000).toISOString()
+      }
       if(cover!==undefined)saved.cover_url=cover?await new Promise((ok,bad)=>{
         const r=new FileReader()
         r.onload=()=>ok(r.result);r.onerror=()=>bad(r.error);r.readAsDataURL(cover)

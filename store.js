@@ -99,6 +99,7 @@ window.createCloud = async function (notify) {
     online:()=>result(db.from('w_presence').select('user_id').limit(1000)),
     heartbeat:()=>result(db.from('w_presence').upsert({user_id:uid})),
     typing:(recipient_id,typing)=>result(db.from('w_typing').upsert({sender_id:uid,recipient_id,typing})),
+    peerTyping:sender_id=>result(db.from('w_typing').select('sender_id,recipient_id,typing,touched_at').match({sender_id,recipient_id:uid,typing:true}).maybeSingle()),
     removed:ids=>result(db.from('w_dm_removed').select('message_id').eq('user_id',uid).in('message_id',ids)),
     async removeMessage(msg,everyone){
       if(!everyone)return result(db.from('w_dm_removed').insert({message_id:msg.id}))
@@ -147,6 +148,7 @@ window.createCloud = async function (notify) {
       if(error&&error.code!=='23505')throw error
     },
     isFollowing:async following_id=>!!await result(db.from('follows').select('following_id').match({follower_id:uid,following_id}).maybeSingle()),
+    nameStatus:()=>result(db.from('w_my_names').select('*').single()),
     async saveProfile(changes,avatar,cover){
       const patch={...changes},fresh=[],obsolete=[]
       let saved

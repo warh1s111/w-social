@@ -114,7 +114,7 @@ window.createCloud = async function (notify) {
     live:()=>result(db.from('w_live').select('user_id,login')),
     async syncLive(){
       const now=(await result(db.auth.getSession())).session
-      const token=me?.is_verified&&now?.user?.app_metadata?.provider==='twitch'?now.provider_token:null
+      const token=(me?.is_owner||me?.is_verified)&&now?.user?.app_metadata?.provider==='twitch'?now.provider_token:null
       return result(db.functions.invoke('w-twitch-live',{body:token?{token}:{}}))
     },
     extras:id=>result(db.from('w_extras').select('*').eq('user_id',id).maybeSingle()),

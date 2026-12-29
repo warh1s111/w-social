@@ -198,12 +198,12 @@ window.WPlus=function({db,me,demo,ava,escape:esc,dialog,modal,toast,fail,go,rout
     if(!box.isConnected)return
     if(tab==='people'){
       const roles=new Set((await db.staff()).map(a=>a.user_id))
-      box.innerHTML=`<p>Синяя галочка даёт доступ к W Live при входе через Twitch. Золотая галочка и роль модератора сами по себе LIVE не включают. Модератор может проверять жалобы, удалять публикации и блокировать участников.</p><input type="search" placeholder="Поиск по имени или @нику"><div class="roster"></div>`
+      box.innerHTML=`<p>W Live доступен владельцу с золотой галочкой и участникам с синей при входе через Twitch. Права модератора выдаются отдельно. Модератор может проверять жалобы, удалять публикации и блокировать участников.</p><input type="search" placeholder="Поиск по имени или @нику"><div class="roster"></div>`
       const input=$('input',box),roster=$('.roster',box)
       function draw(){
         const q=input.value.replace(/^@/,'').toLowerCase()
-        roster.innerHTML=people.filter(p=>(p.handle+' '+p.username).toLowerCase().includes(q)).map(p=>person(p,button('badge',p.is_verified?'Снять галочку':'Выдать галочку',p.id,p.is_verified?'profile-button blue':'profile-button')+
-          (p.is_owner?'':button('staff',roles.has(p.id)?'Снять роль':'Назначить модератором',p.id)))).join('')||'<p>Никого не нашли</p>'
+        roster.innerHTML=people.filter(p=>(p.handle+' '+p.username).toLowerCase().includes(q)).map(p=>person(p,p.is_owner?`<span class="badge gold" title="Владелец W">${icon('owner',18)}</span><strong>Владелец · W Live</strong>`:button('badge',p.is_verified?'Снять галочку':'Выдать галочку',p.id,p.is_verified?'profile-button blue':'profile-button')+
+          button('staff',roles.has(p.id)?'Снять роль':'Назначить модератором',p.id))).join('')||'<p>Никого не нашли</p>'
       }
       input.oninput=draw;draw()
       roster.onclick=protect(async e=>{
@@ -214,7 +214,7 @@ window.WPlus=function({db,me,demo,ava,escape:esc,dialog,modal,toast,fail,go,rout
         b.disabled=true
         try{
           await db.assign(isBadge?'w_badges':'w_admin_mode',p.id,on)
-          if(isBadge){p.is_verified=on;if(p.id===me.id)me.is_verified=on;if(!on)live.delete(p.id)}
+          if(isBadge){p.is_verified=on;if(!on)live.delete(p.id)}
           else if(on)roles.add(p.id);else roles.delete(p.id)
           draw()
           if(!dialog.dataset.pendingRoles){

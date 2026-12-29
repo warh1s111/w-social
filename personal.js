@@ -1,5 +1,5 @@
 'use strict'
-window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toast,escape,fail,go,when,saved,safeURL}){
+window.WPersonal=function({db,me,plus,demo,dialog,modal,feed,ava,author,info,btn,toast,escape,fail,go,when,saved,safeURL}){
   const $=(selector,root=document)=>root.querySelector(selector)
   const size=value=>[...value].length
   const head=$('#head'),main=$('main')
@@ -21,6 +21,11 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
 
   // Decode and re-encode on the device so the original photo stays local.
   async function crop(file,ratio=1){
+    if(ratio===1&&file.type==='image/gif'&&file.size<=5242880){
+      const img=await createImageBitmap(file),ok=img.width*img.height<=12000000
+      img.close()
+      if(ok)return file
+    }
     if(!['image/png','image/jpeg','image/webp'].includes(file.type)||!file.size||file.size>5242880)throw Error('type')
     const photo=await createImageBitmap(file)
     try{
@@ -46,8 +51,8 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
         <div><div class="avatar-controls">
           <button type="button" class="profile-button upload-avatar">${icon('camera',17)} Сменить фото</button>
           <button type="button" class="remove-avatar">Убрать</button>
-        </div><small>JPG, PNG или WebP до 5 МБ</small></div>
-        <input hidden name="photo" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Фото профиля">
+        </div><small>JPG, PNG, GIF или WebP до 5 МБ</small></div>
+        <input hidden name="photo" type="file" accept="image/jpeg,image/png,image/webp,image/gif" aria-label="Фото профиля">
       </div>
       <label>Отображаемое имя<input name="username" autocomplete="off" value="${escape(me.username)}" placeholder="Как вас называть?" aria-describedby="hint-username" readonly required>
         <small id="hint-username">Проверяем дату смены…</small></label>
@@ -55,6 +60,7 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
         <small id="hint-handle">Проверяем дату смены…</small>
       </label>
       <label>О себе<textarea name="bio" rows="3" placeholder="Расскажите о себе">${escape(me.bio)}</textarea><small class="bio-limit"></small></label>
+      ${plus.prefs()}
       <label class="privacy"><span>Принимать личные сообщения<small>Только от взаимных подписчиков. При отключении история сохранится.</small></span><input role="switch" type="checkbox" name="receive" ${me.accept_messages===false?'':'checked'}></label>
       <div class="form-warning" role="status"></div>
       <div class="settings-buttons"><button type="button" data-act="close">Отмена</button><button type="submit" class="primary">Сохранить</button></div>
@@ -150,7 +156,7 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
       if(size(bio)>300){warn.textContent='Сократите описание до 300 символов.';return}
       busy=true;submit.disabled=true;submit.textContent='Сохраняем…';warn.textContent=''
       try{
-        const changes={bio,accept_messages:fields.receive.checked}
+        const changes={bio,accept_messages:fields.receive.checked,accent:fields.accent.value,private_account:fields.privateAccount.checked}
         if(!fields.username.readOnly&&username!==identity.username)changes.username=username
         if(!fields.handle.readOnly&&handle!==identity.handle)changes.handle=handle
         const result=await db.saveProfile(changes,avatar,cover)
@@ -191,7 +197,7 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
     return `<button type="button" class="conversation ${Number(c.unread)>0?'has-unread':''}" data-act="contact" data-val="${escape(who.id)}">
       ${ava(who,46)}
       <span class="dm-summary">${info(who,null,false)}<span class="snippet">${c.sender_id===me.id?'Вы · ':''}${escape(c.body||(c.kind==='image'?'Фотография':'Голосовое сообщение'))}</span></span>
-      <span class="dm-activity">${when(c.created_at)}${Number(c.unread)?`<b>${c.unread}</b>`:''}</span>
+      <span class="dm-activity">${c.pinned?icon("pin",14):""} ${when(c.created_at)}${Number(c.unread)?`<b>${c.unread}</b>`:''}</span>
     </button>`
   }
   async function drawList(p,append=false){
@@ -262,6 +268,80 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
       await unread()
     }finally{p.reading=false}
   }
+  const reactions=['❤️','🔥','😂','👍','😢','😮']
+  const short=m=>m?(m.body||({voice:'Голосовое сообщение',image:'Фото'}[m.kind])||'Пересланный пост').slice(0,100):'Сообщение недоступно'
+  function quoted(p,m){
+    if(!m.reply_to)return ''
+    const ref=p.items.get(m.reply_to)
+    return `<button type="button" class="dm-quote" data-source="${escape(m.reply_to)}"><b>${ref?escape(ref.sender_id===me.id?'Вы':p.person.username):'Ответ'}</b><span>${escape(short(ref))}</span></button>`
+  }
+  function likes(m){
+    const values=Object.values(m.reactions||{})
+    return values.length?`<div class="dm-reacts">${reactions.filter(e=>values.includes(e)).map(e=>`<button data-react="${e}" aria-pressed="${m.reactions[me.id]===e}">${e}${values.filter(x=>x===e).length>1?' 2':''}</button>`).join('')}</div>`:''
+  }
+  function reply(p,m){
+    const form=$('.dm-form',feed)
+    if(!p.allowed||!form)return
+    p.reply=m?.id||null
+    const node=$('.dm-replying',form)
+    node.innerHTML=m?`<div><b>В ответ · ${escape(m.sender_id===me.id?'Вы':p.person.username)}</b><span>${escape(short(m))}</span></div><button type="button" aria-label="Отменить ответ">${icon('close',17)}</button>`:''
+    if(m){$('button',node).onclick=()=>reply(p,null);$('textarea',form).focus()}
+  }
+  async function react(p,m,emoji){
+    if(!m||!p.allowed||p.reacting)return
+    p.reacting=true
+    try{paint(p,[await db.updateDM(m.id,{react_with:emoji})])}finally{p.reacting=false}
+  }
+  function gestures(p){
+    const t=p.timeline
+    const read=n=>p.items.get(n?.closest('.bubble')?.dataset.id)
+    let drag,lastTouch=0,lastId
+    t.onclick=guarded(async e=>{
+      const b=e.target.closest('button')
+      if(b?.dataset.react)await react(p,read(b),b.dataset.react)
+      if(b?.dataset.source){
+        const id=b.dataset.source
+        let n=$('.bubble[data-id="'+id+'"]',t)
+        if(n){n.scrollIntoView({block:'center',behavior:'smooth'});n.animate([{outline:'2px solid #fff'},{outline:'2px solid transparent'}],{duration:1300});return}
+        const m=await db.getDM(id)
+        if(page===p&&m)modal('Исходное сообщение',`<p class="text">${escape(m.body||short(m))}</p>`,'confirm-box')
+      }
+    })
+    t.ondblclick=guarded(async e=>{
+      if(Date.now()-lastTouch<650||e.target.closest('button,a,input,video'))return
+      await react(p,read(e.target),'❤️')
+    })
+    t.addEventListener('touchstart',e=>{
+      const el=e.target.closest('.bubble'),a=e.touches[0]
+      drag=el&&p.allowed&&e.touches.length===1&&!e.target.closest('button,input,video,a')?{el,x:a.clientX,y:a.clientY,dx:0,time:Date.now()}:null
+    },{passive:true})
+    t.addEventListener('touchmove',e=>{
+      if(!drag)return
+      const a=e.touches[0],x=a.clientX-drag.x,y=a.clientY-drag.y
+      if(Math.abs(y)>Math.abs(x)&&Math.abs(y)>9){drag.el.style.transform='';drag=null;return}
+      drag.dx=x
+      if(Math.abs(x)>8){e.preventDefault();drag.el.style.transform='translateX('+Math.min(65,Math.max(-65,x))+'px)'}
+    },{passive:false})
+    t.addEventListener('touchcancel',()=>{if(drag)drag.el.style.transform='';drag=null})
+    t.addEventListener('touchend',guarded(async()=>{
+      if(!drag)return
+      const {el,dx,time}=drag,m=read(el)
+      drag=null;el.style.transform=''
+      if(!m)return
+      if(Math.abs(dx)>=46){reply(p,m);return}
+      if(Math.abs(dx)>9||Date.now()-time>330)return
+      const twice=lastId===m.id&&Date.now()-lastTouch<330
+      lastTouch=Date.now();lastId=twice?null:m.id
+      if(twice)await react(p,m,'❤️')
+    }))
+  }
+  async function peerState(p){
+    if(!db.lastSeen||page!==p||!p.canSeeTyping)return
+    const row=await db.lastSeen(p.peer),node=$('.last-seen',head)
+    if(!node||page!==p||!row)return
+    const ago=Math.floor((Date.now()-Date.parse(row.touched_at))/60000)
+    node.textContent=Date.now()-Date.parse(row.touched_at)<75000?'В сети':'Был в сети '+(ago<60?Math.max(1,ago)+' мин. назад':ago<1440?Math.floor(ago/60)+' ч. назад':new Date(row.touched_at).toLocaleDateString('ru'))
+  }
   function paint(p,rows,{older=false,force=false}={}){
     if(page!==p||!p.timeline)return
     const box=p.timeline,oldTop=box.scrollTop,oldHeight=box.scrollHeight
@@ -283,8 +363,8 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
       prev=day
       const voice=msg.kind==='voice'&&msg.attachment
       html+=`<div class="bubble ${mine?'mine':'theirs'}${voice?' has-voice':''}${msg.body?' has-caption':''}" data-id="${escape(msg.id)}" ${!mine&&!msg.is_read?'data-unseen':''}>
-        ${msg.attachment?'<div class="dm-asset">Загрузка…</div>':''}${msg.shared_post?`<button class="shared-post" data-act="open" data-val="${escape(msg.shared_post)}">${icon('feed',20)}<span>Пост в W</span>${icon('next',16)}</button>`:`<span>${escape(msg.body)}</span>`}
-        <small>${stamp(msg.created_at)}${mine?`<span class="receipt" title="${msg.is_read?'Прочитано':'Отправлено'}">${icon('check',13)}${msg.is_read?icon('check',13):''}</span>`:''}</small>
+        ${quoted(p,msg)}${msg.attachment?'<div class="dm-asset">Загрузка…</div>':''}${msg.shared_post?`<button class="shared-post" data-act="open" data-val="${escape(msg.shared_post)}">${icon('feed',20)}<span>Пост в W</span>${icon('next',16)}</button>`:`<span>${escape(msg.body)}</span>`}
+        ${likes(msg)}<small>${msg.edited_at?'Изменено · ':''}${stamp(msg.created_at)}${mine?`<span class="receipt" title="${msg.is_read?'Прочитано':'Отправлено'}">${icon('check',13)}${msg.is_read?icon('check',13):''}</span>`:''}</small>
         ${btn('messageMenu','Действия с сообщением','more',18,'dm-more','aria-haspopup="dialog"')}
       </div>`
     }
@@ -305,6 +385,15 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
         node.disabled=!post
         $('span',node).textContent=post?'@'+post.author.handle+' · '+(post.content||'Медиа в W').slice(0,115):'Публикация недоступна'
       })
+    }
+    for(const node of box.querySelectorAll('[data-source]')){
+      const id=node.dataset.source
+      if(p.items.has(id)||p.removed.has(id))continue
+      db.getDM(id).then(m=>{
+        if(!m||!node.isConnected||p.removed.has(id))return
+        $('b',node).textContent=m.sender_id===me.id?'Вы':p.person.username
+        $('span',node).textContent=short(m)
+      }).catch(()=>{})
     }
     if(p.hasOlder)$('.earlier',box).onclick=guarded(async()=>{
       if(p.loading)return
@@ -329,6 +418,23 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
     head.innerHTML=`<div class="dm-header">${btn('messages','К диалогам','back')}${author(person,null,40,false)}</div>`
     $('.dm-header .identity',head).insertAdjacentHTML('beforeend','<span class="typing-status" role="status" aria-live="polite"></span>')
     p.allowed=person.accept_messages!==false&&person.followed&&person.follows_me
+    $('.dm-header .identity',head).insertAdjacentHTML('beforeend','<span class="last-seen"></span>')
+    const pin=document.createElement('button')
+    pin.className='icon-btn pin-chat'
+    pin.innerHTML=icon('pin',19)
+    $('.dm-header',head).append(pin)
+    const pinned=on=>{
+      pin.setAttribute('aria-pressed',String(on))
+      pin.title=on?'Открепить диалог':'Закрепить диалог'
+      pin.setAttribute('aria-label',pin.title)
+    }
+    pin.disabled=true
+    db.chatPin(p.peer).then(r=>{pinned(!!r);pin.disabled=false}).catch(()=>pin.remove())
+    pin.onclick=guarded(async()=>{
+      const on=pin.getAttribute('aria-pressed')!=='true'
+      pin.disabled=true
+      try{await db.setChatPin(p.peer,on);pinned(on);toast(on?'Диалог закреплён':'Диалог откреплён')}finally{pin.disabled=false}
+    })
     p.canSeeTyping=!!(person.followed&&person.follows_me&&me.accept_messages!==false)
     if(p.canSeeTyping&&db.peerTyping){
       db.peerTyping(p.peer).then(row=>{
@@ -340,7 +446,7 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
     p.cards=new Map();p.removed=new Set()
     feed.innerHTML=`<div class="timeline" role="log" aria-label="Переписка"></div>
       ${!p.allowed?`<p class="dm-disabled">${person.accept_messages===false?'Собеседник закрыл личные сообщения':'Для отправки нужна взаимная подписка'} · <button class="subtle" data-act="author" data-val="${escape(person.handle)}">Профиль</button></p>`:`<form class="dm-form">
-        <div class="dm-draft" aria-live="polite"></div><div class="dm-input">
+        <div class="dm-replying"></div><div class="dm-draft" aria-live="polite"></div><div class="dm-input">
         <input hidden type="file" accept="image/png,image/webp,image/jpeg">
         <button type="button" class="icon-btn pick-image" title="Прикрепить скриншот" aria-label="Прикрепить скриншот">${icon('image',20)}</button>
         <textarea rows="1" autocomplete="off" placeholder="Сообщение…" aria-label="Сообщение"></textarea><small></small>
@@ -349,6 +455,7 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
       </form>`}`
     p.timeline=$('.timeline',feed)
     p.items=new Map()
+    gestures(p);peerState(p).catch(()=>{})
     p.hasOlder=rows.length===40
     p.timeline.onscroll=()=>{
       clearTimeout(p.timer)
@@ -358,7 +465,7 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
     p.media=window.WAttachments({db,form,timeline:p.timeline,resize:()=>resize(),
       senderAvatar:row=>ava(!row||row.sender_id===me.id?me:p.person,42)})
     paint(p,rows,{force:true})
-    p.check=setInterval(()=>{if(!document.hidden)reconcile(p).catch(()=>{})},20000)
+    p.check=setInterval(()=>{if(!document.hidden){reconcile(p).catch(()=>{});peerState(p).catch(()=>{})}},20000)
     if(p.waiting)sync(p).catch(fail)
     if(!form||page!==p)return
     const input=$('textarea',form),btnSend=$('[type=submit]',form),remaining=$('small',form),warn=$('.form-warning',form)
@@ -385,9 +492,9 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
       stopTyping(p);p.sending=true;resize();warn.textContent=''
       const draft=input.value
       try{
-        const msg=await db.sendMessage(p.peer,text,p.media.file)
+        const msg=await db.sendMessage(p.peer,text,p.media.file,null,p.reply||null)
         if(page!==p)return
-        p.media.reset()
+        p.media.reset();reply(p,null)
         if(input.value===draft)input.value=''
         paint(p,[msg],{force:true})
         input.focus({preventScroll:true})
@@ -419,7 +526,8 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
   function drop(p,id){
     if(!p?.items||p!==page)return
     p.removed.add(id)
-    if(p.items.delete(id)){
+    if(p.reply===id)reply(p,null)
+    if(p.items.delete(id)||[...p.items.values()].some(m=>m.reply_to===id)){
       const audio=$('[data-id="'+id+'"] audio',p.timeline)
       audio?.pause()
       paint(p,[])
@@ -445,16 +553,23 @@ window.WPersonal=function({db,me,demo,dialog,modal,feed,ava,author,info,btn,toas
     if(!msg)return
     const mine=msg.sender_id===me.id
     const label=msg.shared_post?'Пересланный пост':msg.kind==='voice'?'Голосовое сообщение':msg.body||'Фото'
-    modal('Удалить сообщение?',`<div class="dm-sample">
+    modal('Сообщение',`<div class="dm-sample">
         ${ava(mine?me:p.person,34)}
         <div><strong>${mine?'Вы':escape(p.person.username)}</strong><span>${escape(label)}</span></div>
         <time>${stamp(msg.created_at)}</time>
       </div>
+      ${p.allowed?`<div class="emoji-bar">${reactions.map(x=>`<button data-react="${x}" aria-pressed="${msg.reactions?.[me.id]===x}">${x}</button>`).join('')}</div>`:''}
       <div class="dm-options">
+        ${p.allowed?`<button data-answer><span class="scope-icon">${icon('chat',19)}</span><span>Ответить</span></button>`:''}
+        ${p.allowed&&mine&&!msg.shared_post&&msg.body?`<button data-edit><span class="scope-icon">${icon('pen',19)}</span><span>Изменить</span></button>`:''}
         <button data-scope="self"><span class="scope-icon">${icon('profile',19)}</span><span>Удалить у меня<small>У собеседника сообщение останется</small></span></button>
         ${mine?`<button data-scope="both"><span class="scope-icon">${icon('trash',19)}</span><span>Удалить у всех<small>Исчезнет у вас и у собеседника</small></span></button>`:''}
         <button data-act="close">Отмена</button>
       </div>`,'dm-delete')
+    for(const b of dialog.querySelectorAll('[data-react]'))b.onclick=guarded(async()=>{dialog.close();await react(p,msg,b.dataset.react)})
+    const answer=$('[data-answer]',dialog),edit=$('[data-edit]',dialog)
+    if(answer)answer.onclick=()=>{dialog.close();reply(p,msg)}
+    if(edit)edit.onclick=()=>plus.edit('Изменить сообщение',msg.body,2000,async body=>paint(p,[await db.updateDM(msg.id,{body})]))
     for(const button of dialog.querySelectorAll('[data-scope]'))button.onclick=guarded(async()=>{
       const both=button.dataset.scope==='both'
       dialog.close()

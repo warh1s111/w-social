@@ -1,5 +1,5 @@
 'use strict'
-window.WFollows=function({db,me,dialog,modal,ava,author,info,rich,escape,toast,fail,safeURL,community,refreshTimeline}){
+window.WFollows=function({db,me,plus,dialog,modal,ava,author,info,rich,escape,toast,fail,safeURL,community,refreshTimeline}){
   const root=document.querySelector('#profile')
   const labels={following:'Подписки',followers:'Подписчики'}
   const pending=new Set()
@@ -10,10 +10,10 @@ window.WFollows=function({db,me,dialog,modal,ava,author,info,rich,escape,toast,f
   }
   function followButton(a){
     if(me?.id===a.id)return ''
-    const label=a.followed?'Отписаться':'Подписаться'
+    const label=a.followed?'Отписаться':a.private_account?(plus.requested(a.id)?'Отменить заявку':'Отправить заявку'):'Подписаться'
     const title=label+' · @'+escape(a.handle)
-    return `<button type="button" class="follow-button ${a.followed?'is-followed':'primary'}" data-act="follow" data-val="${escape(a.id)}" aria-pressed="${!!a.followed}" aria-label="${title}" title="${title}">
-      ${a.followed?`<span class="subscribed">${icon('check',15)} Вы подписаны</span><span class="unfollow">Отписаться</span>`:'Подписаться'}
+    return `<button type="button" class="follow-button ${a.followed?'is-followed':'primary'}" data-act="follow" data-private="${!!a.private_account}" data-val="${escape(a.id)}" aria-pressed="${!!a.followed}" aria-label="${title}" title="${title}">
+      ${a.followed?`<span class="subscribed">${icon('check',15)} Вы подписаны</span><span class="unfollow">Отписаться</span>`:label}
     </button>`
   }
   function showProfile(a){
@@ -36,6 +36,7 @@ window.WFollows=function({db,me,dialog,modal,ava,author,info,rich,escape,toast,f
       <div class="social-counts">${stat('following',a.following_count)}${stat('followers',a.follower_count)}</div>
       ${community.controls(a)}
     </section>`
+    plus.profile(a,root)
     if(a.follows_me)root.querySelector('.meta').insertAdjacentHTML('beforeend','<span class="follows-me">Читает вас</span>')
   }
   function personRow(a){
@@ -99,6 +100,12 @@ window.WFollows=function({db,me,dialog,modal,ava,author,info,rich,escape,toast,f
     pending.add(id)
     button.disabled=true
     try{
+      if(enable&&button.dataset.private==='true'){
+        const send=!plus.requested(id)
+        await plus.request(id,send)
+        button.textContent=send?'Отменить заявку':'Отправить заявку'
+        toast(send?'Заявка отправлена':'Заявка отменена');await refresh();return
+      }
       await db.follow(id,enable)
       if(!dialog.open)toast(enable?'Подписка оформлена':'Вы отписались')
       await Promise.all([refresh(),refreshTimeline()])

@@ -20,7 +20,7 @@
   const authRoute=()=>new URLSearchParams(location.hash.slice(1)).get('error_description')
   const oauthError=authRoute()||new URLSearchParams(location.search).get('error_description')
   const labels={alerts:'Уведомления',home:'Главная',media:'Обзор / Медиа',messages:'Сообщения',settings:'Настройки',bookmarks:'Закладки',profile:'Профиль',search:'Поиск',post:'Пост'}
-  let personal,follows,community,extra
+  let personal,follows,community,extra,plus
   let route={},db,me,timer,epoch=0,last=null,busy=false,more=false,lookupTimer,sidebarTimer
   let tags=[],members=[],expanded=new Set(),pending=new Set(),posts=new Map(),modeBeforeSearch=null
   function toast(message,error=false){
@@ -56,7 +56,7 @@
   }
   const safeURL=u=>{
     if(!u)return ''
-    if(demo&&u.startsWith('data:image/webp;base64,'))return u
+    if(demo&&/^data:image\/(gif|webp);base64,/.test(u))return u
     if(demo&&(/^((tokyo.jpg|wave.mp4)|blob:)/.test(u)||/^data:(image\/jpeg|video\/mp4);base64,/.test(u)))return u
     try {
       const url=new URL(u)
@@ -84,10 +84,10 @@
   function ava(a,size=44){
     const src=safeURL(a?.avatar_url),i=a?.portrait
     const bg=Number.isInteger(i)?`background-position:${i%3*50}% ${Math.floor(i/3)*50}%`:''
-    return `<span data-person="${escape(a?.id)}" class="avatar ${bg?'sample':''} ${extra?.online(a?.id)?'is-online':''}" style="--s:${size}px;${bg}">${bg?'':escape(a?.username?.[0]?.toUpperCase()||'W')}${src?`<img src="${escape(src)}" referrerpolicy="no-referrer" alt="">`:''}<i class="online-mark" title="В сети" aria-label="В сети"></i></span>`
+    return `<span data-person="${escape(a?.id)}" class="avatar ${plus?.onAir(a?.id)?'on-air':''} ${bg?'sample':''} ${extra?.online(a?.id)?'is-online':''}" style="--s:${size}px;${bg}">${bg?'':escape(a?.username?.[0]?.toUpperCase()||'W')}${src?`<img src="${escape(src)}" referrerpolicy="no-referrer" alt="">`:''}<i class="online-mark" title="В сети" aria-label="В сети"></i>${plus?.liveTag(a?.id)||''}</span>`
   }
   document.addEventListener('error',e=>{if(e.target.matches?.('.avatar img'))e.target.remove()},true)
-  const verified=a=>a.is_owner?`<span class="badge gold" title="Владелец W" aria-label="Владелец W">${icon('owner',18)}</span>`:a.is_verified?`<span class="badge" title="Подтверждённый профиль">${icon('verified',17)}</span>`:''
+  const verified=a=>(a.is_owner?`<span class="badge gold" title="Владелец W" aria-label="Владелец W">${icon('owner',18)}</span>`:'')+(a.is_verified?`<span class="badge blue" title="Подтверждённый профиль">${icon('verified',17)}</span>`:'')+(plus?.badge(a)||'')
   function platform({provider}){
     if(provider!=='google'&&provider!=='twitch')return ''
     const name=provider==='google'?'Google':'Twitch'
@@ -97,14 +97,19 @@
   const author=(a,dt,size,show=true)=>`<button class="by" data-act="author" data-val="${escape(a.handle)}">${ava(a,size)}${info(a,dt,show)}</button>`
   const plain=p=>!!p.original&&!p.content&&!p.media_url
   function media(p){
+    if(!p.media_url)return ''
+    const src=u=>u?.startsWith('wall/')?'data-wall="'+escape(u.slice(5))+'"':safeURL(u)?'src="'+escape(safeURL(u))+'"':''
     const url=escape(safeURL(p.media_url))
-    if(!url)return ''
-    if(p.media_type==='image')return `<button class="photo" data-act="light" title="Открыть фотографию"><img src="${url}" alt="Фотография из поста @${escape(p.author.handle)}" loading="lazy" referrerpolicy="no-referrer"></button>`
-    return `<div class="movie"><video playsinline controls preload="metadata" ${url==='wave.mp4'||url.startsWith('data:video/')?'poster="wave.jpg"':''} src="${url}"></video>${btn('videoLight','Развернуть видео','expand',18)}</div>`
+    if(p.media_type==='image'){
+      const photos=[p.media_url,...(p.gallery||[])]
+      const items=photos.map((u,i)=>`<button class="photo" data-act="light" title="Открыть фотографию"><img ${src(u)} alt="Фото ${i+1} · @${escape(p.author?.handle||p.handle)}" loading="lazy" referrerpolicy="no-referrer"></button>`).join('')
+      return photos.length===1?items:`<div class="gallery count-${photos.length}">${items}</div>`
+    }
+    return `<div class="movie"><video playsinline controls preload="metadata" ${url==='wave.mp4'||url.startsWith('data:video/')?'poster="wave.jpg"':''} ${src(p.media_url)}></video>${btn('videoLight','Развернуть видео','expand',18)}</div>`
   }
   function postText(p,full=false){
     if(!p.content)return ''
-    const body=rich(p.content,p.mentions)
+    const body=rich(p.content,p.mentions)+(p.edited_at?'<small class="edited">Изменено</small>':'')
     if(full||count(p.content)<=500)return `<div class="text">${body}</div>`
     const short=[...p.content].slice(0,480).join('').split('\n',9).join('\n').trimEnd()
     return `<div class="text"><span class="excerpt">${escape(short)}…</span><span class="full-text" hidden>${body}</span><button type="button" class="subtle" data-act="toggleText" aria-expanded="false">Показать полностью</button></div>`
@@ -191,7 +196,7 @@
   function chrome(){
     const items=['home','media','alerts','messages','bookmarks','profile']
     if(me)items.push('settings')
-    if(me?.is_owner){items.push('review');labels.review='Модерация'}
+    if(me?.staff||me?.is_owner){items.push('review');labels.review='Модерация'}
     document.body.classList.toggle('admin-active',!!me?.admin)
     $('#navigation').innerHTML=items.map(k=>`<button data-act="${k}" aria-label="${labels[k]}" title="${labels[k]}" ${route.mode===k?'aria-current="page"':''}>${icon(k,24)}<span>${labels[k]}</span>${k==='alerts'?'<b id="alert-count" hidden></b>':k==='messages'?'<b id="unread" hidden></b>':''}</button>`).join('')
     personal?.badge();community?.badge()
@@ -201,13 +206,13 @@
     $('#mobile-actions').innerHTML=btn('find','Поиск','search',22)+`<button data-act="account" aria-label="Аккаунт">${ava(me,33)}</button>`
     $('#account').innerHTML=`<div class="session-box">${me?author(me,null,40,false)+btn('logout','Выйти','exit',19):`<button class="primary" data-act="login">Войти в W</button>`}</div><button class="mode-label" data-act="account"><i></i>${demo?'Демо-режим':me?.admin?'Режим админа':'Аккаунт W'}</button>`
     const tabs=[['all','Все посты'],['video','Только видео']]
-    if(route.mode==='home')tabs.push(['following','Подписки'])
-    const active=route.following?'following':route.video?'video':'all'
+    if(route.mode==='home')tabs.push(['popular','Популярное'],['following','Подписки'])
+    const active=route.popular?'popular':route.following?'following':route.video?'video':'all'
     const heading=['home','media'].includes(route.mode)?`<div class="tabs">${tabs.map(([key,label])=>`<button data-act="tab" data-val="${key}" aria-pressed="${active===key}">${label}</button>`).join('')}</div>`:`<div class="page-title">${btn('back','Назад','back',22)}<h1>${escape(route.q?'Поиск «'+route.q+'»':labels[route.mode])}</h1></div>`
-    $('#head').innerHTML=heading
+    $('#head').innerHTML=heading+(route.popular?'<div class="popular-hint">За 24 часа · по лайкам, ответам и репостам</div>':'')
     document.title=(route.following?'Подписки':labels[route.mode])+' — W'
     if(document.activeElement!==search)search.value=route.q||''
-    $('#quick').hidden=route.mode!=='home'||!!route.following
+    $('#quick').hidden=route.mode!=='home'||!!route.following||!!route.popular
     extra.drawPin()
   }
 
@@ -223,7 +228,10 @@
     popupClose()
     document.body.append(menu)
     const f=$('.composer',dialog)
-    if(f?.previewURL)URL.revokeObjectURL(f.previewURL)
+    if(f){
+      for(const src of f.urls||[])URL.revokeObjectURL(src)
+      if(!f.dataset.ref&&!f.sending&&$('#quick form'))plus.restore($('#quick form'),extra.editPoll)
+    }
     dialog.innerHTML=''
   }
   function modal(title,html,cls=''){
@@ -255,14 +263,16 @@
   function composer(quoted){
     return `<form class="composer panel" data-ref="${quoted?.id||''}">
       <div class="write">${ava(me,44)}<textarea aria-label="Текст поста" aria-description="Можно вставить картинку из буфера обмена" placeholder="Что нового?" rows="1" ${me?'':'readonly'}></textarea></div>
-      <div class="preview"></div>${quoted?quote(quoted):''}
+      <div class="preview"></div><small class="draft-label" aria-live="polite"></small>${quoted?quote(quoted):''}
       <div class="tools">
         ${btn('uploadImage','Добавить фото','image',21)}
+        <button type="button" class="icon-btn gif-pick" data-act="uploadGif" title="Добавить GIF" aria-label="Добавить GIF"><span>GIF</span></button>
         ${btn('uploadVideo','Добавить видео','video',22)}
         ${quoted?'':btn('makePoll','Добавить опрос','poll',21)}
         ${btn('emoji','Вставить эмодзи','smile',21)}
-        <input hidden type="file" accept="image/jpeg,image/png,image/webp,image/gif">
+        <input hidden multiple type="file" accept="image/jpeg,image/png,image/webp,image/gif">
         <input hidden type="file" accept="video/mp4,video/webm">
+        <input hidden type="file" accept="image/gif" name="gif">
         <small class="remaining"></small><span class="meter" role="meter" aria-label="Символов" aria-valuenow="0" aria-valuemin="0" aria-valuemax="${postLimit()}" title="0 / ${postLimit()}"></span>
         <span class="rule"></span><button class="primary send" type="submit" ${me?'disabled':''}>Запостить</button>
       </div><div class="form-warning" role="status"></div></form>`
@@ -270,6 +280,7 @@
   function compose(quoted) {
     if(needLogin())return
     modal(quoted?'Цитировать':'Новый пост',composer(quoted),'editor')
+    plus.restore($('.composer',dialog),extra.editPoll)
     $('textarea',dialog).focus()
   }
   function updateForm(f) {
@@ -297,27 +308,40 @@
       return
     }
     warning.textContent=''
-    if(f.previewURL)URL.revokeObjectURL(f.previewURL)
-    f.file=file
-    f.previewURL=file?URL.createObjectURL(file):null
-    $('.preview',f).innerHTML=file?`<${file.type.startsWith('video')?'video controls playsinline':'img alt="Предпросмотр"'} src="${f.previewURL}">${file.type.startsWith('video')?'</video>':''}${btn('clear','Убрать файл','close')}`:''
-    updateForm(f)
+    const files=file?[...(f.filesList||[]),file]:[]
+    if(files.length>4||files.length>1&&files.some(v=>v.type.startsWith('video'))){
+      warning.textContent='Выберите до четырёх фотографий или одно видео.';return
+    }
+    previewFiles(f,files)
+  }
+  function previewFiles(f,files){
+    for(const src of f.urls||[])URL.revokeObjectURL(src)
+    f.filesList=files;f.file=files[0]||null
+    f.urls=files.map(file=>URL.createObjectURL(file))
+    const preview=$('.preview',f)
+    preview.classList.toggle('many',files.length>1)
+    preview.innerHTML=files.map((file,i)=>`<div class="preview-one"><${file.type.startsWith('video')?'video controls playsinline':'img alt="Предпросмотр"'} src="${f.urls[i]}">${file.type.startsWith('video')?'</video>':''}${btn('clear','Убрать файл','close',18,'icon-btn','data-val="'+i+'"')}</div>`).join('')
+    updateForm(f);plus.persist(f)
   }
   document.addEventListener('change',e=>{
     if(e.target.type!=='file'||!e.target.files.length||!e.target.closest('.composer'))return
-    attach(e.target.form,e.target.files[0]);e.target.value=''
+    for(const file of e.target.files)attach(e.target.form,file);e.target.value=''
   })
   document.addEventListener('paste',e=>{
     if(e.defaultPrevented||!me||!e.target.matches?.('.composer textarea'))return
     const f=e.target.form,data=e.clipboardData
     if(!data||f.sending||e.target.readOnly)return
-    const image=Array.from(data.files||[]).find(file=>file.type.startsWith('image/'))
+    const files=Array.from(data.files||[]).filter(file=>file.type.startsWith('image/'))
+    if(files.length>1){e.preventDefault();for(const image of files)attach(f,image);return}
+    const image=files[0]
       ||Array.from(data.items||[]).find(item=>item.kind==='file'&&item.type.startsWith('image/'))?.getAsFile()
     if(!image)return
     e.preventDefault()
     attach(f,image)
   })
   document.addEventListener('input',e=>{if(e.target.matches('.composer textarea,.reply-form textarea')){updateForm(e.target.form);community.suggest(e.target);const warn=$('.form-warning',e.target.form);if(warn)warn.textContent=''}})
+  document.addEventListener('input',e=>{const f=e.target.closest('.composer');if(f)plus.persist(f)})
+  document.addEventListener('click',e=>{const f=e.target.closest('.composer');if(f&&e.target.closest('.poll-editor button,[data-act=makePoll],[data-act=insertEmoji]'))queueMicrotask(()=>plus.persist(f))})
   document.addEventListener('submit',async e=>{
     e.preventDefault()
     const f=e.target
@@ -352,12 +376,15 @@
       } else {
         const ref=f.dataset.ref||null
         const poll=extra.options(f),file=f.file
-        await extra.validate(file)
-        const post=await db.create(body,file,ref,poll)
+        const images=f.filesList||[]
+        for(const blob of images)await extra.validate(blob)
+        const post=await db.create(body,file,ref,poll,images.slice(1))
+        plus.clearDraft(f)
         $('.poll-editor',f)?.remove()
         input.placeholder='Что нового?'
         input.value='';attach(f,null)
         if(dialog.open)dialog.close()
+        if(f!==$('#quick form')&&!ref)plus.restore($('#quick form'),extra.editPoll)
         await go({mode:'home'})
         if(!posts.has(post.id))await go({mode:'post',post:post.id})
         updateSide()
@@ -367,6 +394,7 @@
     finally{f.sending=false;button.textContent=label;updateForm(f)}
   })
   function noPosts(){
+    if(route.popular)return `<div class="empty following-empty">${icon('trending',32)}<h2>За последние сутки постов нет</h2><p>Здесь появятся свежие записи с наибольшим числом реакций.</p><button class="subtle" data-act="home">Ко всем постам</button></div>`
     if(route.following)return `<div class="empty following-empty">${icon('users',32)}<h2>Пока нет публикаций</h2><p>Здесь появятся посты и репосты авторов, на которых вы подписаны.</p><button class="subtle" data-act="home">Смотреть все посты</button></div><div class="suggestions"></div>`
     if(!me&&!demo&&route.mode==='home'&&!route.video){
       return '<div class="panel welcome"><div><h2>Ваша первая запись в W</h2><p>Войдите, чтобы написать пост, поделиться фото или загрузить видео.</p><div class="welcome-actions"><button class="primary" data-act="login">Войти в W</button><a href="?demo=1" class="subtle">Посмотреть демо</a></div></div></div>'
@@ -384,6 +412,7 @@
     if(idPattern.test(params.get('post')))return {mode:'post',post:params.get('post'),comment:idPattern.test(params.get('comment'))?params.get('comment'):null}
     if(params.get('user'))return {mode:'profile',handle:params.get('user').replace(/^@/,'').toLowerCase()}
     if(params.get('q'))return {mode:'search',q:params.get('q').slice(0,120)}
+    if(params.get('page')==='popular')return {mode:'home',popular:true}
     if(params.get('page')==='following')return {mode:'home',following:true}
     return {mode:['alerts','bookmarks','media'].includes(params.get('page'))?params.get('page'):'home',video:params.has('video')}
   }
@@ -398,6 +427,7 @@
     if(['alerts','bookmarks','media','messages'].includes(r.mode))path.searchParams.set('page',r.mode)
     if(r.mode==='messages'&&r.peer)path.searchParams.set('with',r.peer)
     if(r.video)path.searchParams.set('video','1')
+    if(r.popular)path.searchParams.set('page','popular')
     if(r.following)path.searchParams.set('page','following')
     return path.href
   }
@@ -445,7 +475,8 @@
         feed.innerHTML=noPosts()
         if(route.following)follows.suggest($('.suggestions',feed)).catch(fail)
       }
-      last=data.at(-1)
+      const offset=(last?.offset||0)+data.length
+      last=data.at(-1);if(last)last.offset=offset
       more=data.length===12
       next.innerHTML=more?'<button class="subtle" data-act="next">Загрузить ещё</button>':''
       if(more)pager.observe(next)
@@ -475,7 +506,7 @@
       const a=await db.profile(r.handle)
       if(turn!==epoch)return
       follows.showProfile(a)
-      if(!a)return
+      if(!a||plus.locked(a))return
     }
     await loadPage()
   }
@@ -622,6 +653,7 @@
     const row=card?posts.get(card.dataset.row):null
     if(['like','save','repost','compose','uploadImage','uploadVideo','emoji','bookmarks','profile','quote','redo','settings','messages','contact'].includes(k)&&needLogin())return
     switch(k) {
+      case 'editPost':return plus.editPost(p)
       case 'makePoll':if(!needLogin())extra.editPoll(f);break
       case 'vote':return extra.vote(el)
       case 'globalPin':return extra.pinPost(p)
@@ -689,7 +721,7 @@
       }
       case 'open':return go({mode:'post',post:v})
       case 'back':if(history.state?.w)return history.back();return go({mode:'home'})
-      case 'tab':return go({...route,video:v==='video',following:v==='following'})
+      case 'tab':return go({...route,popular:v==='popular',video:v==='video',following:v==='following'})
       case 'follow':if(!needLogin())return follows.toggle(el);break
       case 'connections':return follows.list(v)
       case 'moreConnections':return follows.more()
@@ -708,8 +740,9 @@
         break
       case 'close':dialog.close();break
       case 'compose':return compose()
-      case 'uploadImage':case 'uploadVideo':all('input',f)[k==='uploadVideo'?1:0].click();break
-      case 'clear':attach(f,null);break
+      case 'uploadGif':if(!needLogin())$('input[name=gif]',f).click();break
+      case 'uploadImage':case 'uploadVideo':all('input[type=file]',f)[k==='uploadVideo'?1:0].click();break
+      case 'clear':previewFiles(f,f.filesList.filter((_,i)=>i!==Number(v)));break
       case 'emoji':
         emojiField=$('textarea',f)
         f.insertAdjacentHTML('beforeend','<div class="emoji-grid inline-emoji">'+['🔥','❤️','🚀','😂','😍','🤯','👌','👏','👀','😎','🎉','💯','👍','🙌','🥹','🤔','🌙','✨','🎮','💜'].map(e=>`<button type="button" data-act="insertEmoji" data-val="${e}">${e}</button>`).join('')+'</div>')
@@ -759,7 +792,7 @@
         const options=mine? action('pin',selected.is_pinned?'Открепить от профиля':'Закрепить в профиле','pin')+action('delete','Удалить пост','trash','','danger')
           :(p.content?action('copyText','Скопировать текст','copy'):action('copyLink','Скопировать ссылку','copy'))+action('author','Перейти к автору','profile',p.author.handle)
         const global=mine&&me?.is_owner&&!selected.repost_of?action('globalPin',extra.isPinned(selected.id)?'Открепить от общей ленты':'Закрепить в общей ленте','pin'):''
-        popup(el,global+options+(!mine?action('reportPost','Пожаловаться','flag',selected.id):'')+(!mine&&me?.admin?action('delete','Удалить пост','trash','','danger')+action('block','Блокировка автора','shield',selected.user_id):''))
+        popup(el,(mine&&!plain(selected)?action('editPost','Изменить пост','pen'):'')+global+options+(!mine?action('reportPost','Пожаловаться','flag',selected.id):'')+(!mine&&me?.admin?action('delete','Удалить пост','trash','','danger')+action('block','Блокировка автора','shield',selected.user_id):''))
         break
       }
       case 'copyText':return copy(p.content,'Текст скопирован')
@@ -828,7 +861,7 @@
     if(table==='w_dm_removed'){personal?.change('REMOVE',{id:row.message_id});return}
     if(table==='w_typing'){personal?.showTyping(row);return}
     if(table==='check-feed'){
-      if(!db||busy||route.mode!=='home')return
+      if(!db||busy||route.mode!=='home'||route.popular)return
       const turn=epoch
       return db.feed(route,null).then(rows=>{
         if(turn!==epoch)return
@@ -845,7 +878,7 @@
     if(table==='posts'){
       if(event==='INSERT'){
         updateSide()
-        if(route.mode==='home'&&!posts.has(row.id)&&(!route.video||row.media_type==='video'||row.repost_of)){
+        if(route.mode==='home'&&!route.popular&&!posts.has(row.id)&&(!route.video||row.media_type==='video'||row.repost_of)){
           if(route.following){
             const turn=epoch
             db.isFollowing(row.user_id).then(matches=>{
@@ -862,6 +895,10 @@
       } else if(event==='UPDATE'&&posts.has(row.id)){
         const p=posts.get(row.id)
         if(p.poll_options&&row.poll_counts){p.poll_counts=row.poll_counts;extra.repaint(p)}
+        if(row.edited_at&&p.edited_at!==row.edited_at){
+          Object.assign(p,{content:row.content,mentions:row.mentions,edited_at:row.edited_at})
+          for(const node of all('article[data-id="'+row.id+'"] > .text,[data-quote="'+row.id+'"] > .text'))node.outerHTML=postText(p,route.mode==='post')
+        }
         p.views_count=row.views_count
         all(`article[data-id="${row.id}"] .views span`).forEach(n=>n.textContent=fmt(row.views_count))
       }
@@ -888,12 +925,14 @@
       document.querySelector('.shell').innerHTML='<section class="blocked-wall"><img src="w.svg" width="48" alt="W"><h1>Аккаунт заблокирован</h1><p>Доступ к публикациям и личным сообщениям ограничен владельцем W.</p><button class="primary" data-act="logout">Выйти</button></section>'
       return
     }
-    extra=window.WFeatures({db,me,modal,dialog,escape,ava,info,btn,toast,fail,go,route:()=>route,media,updateForm,discard,needLogin})
+    plus=window.WPlus({db,me,demo,ava,escape,dialog,modal,toast,fail,go,route:()=>route,updateForm,postLimit,when})
+    await plus.init()
+    extra=window.WFeatures({db,me,plus,modal,dialog,escape,ava,info,btn,toast,fail,go,route:()=>route,media,updateForm,discard,needLogin})
     community=window.WCommunity({db,me,feed,dialog,modal,escape,ava,info,when,go,toast,fail,route:()=>route})
-    follows=window.WFollows({db,me,dialog,modal,ava,author,info,rich,escape,toast,fail,safeURL,community,
-      refreshTimeline:()=>{if(route.following)return go(route,null)}})
+    follows=window.WFollows({db,me,plus,dialog,modal,ava,author,info,rich,escape,toast,fail,safeURL,community,
+      refreshTimeline:()=>{if(route.following||route.mode==='profile'&&!dialog.open)return go(route,null)}})
     if(me){
-      personal=window.WPersonal({db,me,demo,dialog,modal,feed,ava,author,info,btn,toast,escape,fail,go,when,safeURL,
+      personal=window.WPersonal({db,me,plus,demo,dialog,modal,feed,ava,author,info,btn,toast,escape,fail,go,when,safeURL,
         saved:async()=>{
           $('#quick .write .avatar').outerHTML=ava(me,44)
           await go({mode:'profile',handle:me.handle},'replaceState')
@@ -901,6 +940,7 @@
         }})
     }
     $('#quick').innerHTML=composer()
+    plus.restore($('#quick form'),extra.editPoll)
     window.addEventListener('popstate',()=>go(readRoute(),null).catch(fail))
     let initial=readRoute()
     const loginRequired=(initial.following||['alerts','bookmarks','messages'].includes(initial.mode))&&!me

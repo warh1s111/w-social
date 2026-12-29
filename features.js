@@ -1,5 +1,6 @@
 'use strict'
 window.WReason=err=>({
+  w_word:'Текст содержит запрещённое слово. Измените формулировку.',
   w_mutual:'Для отправки нужна взаимная подписка.',
   w_muted:'Отправка временно ограничена модерацией. Попробуйте позже.',
   w_abuse:'Уберите угрозы и оскорбления из текста.',
@@ -14,7 +15,7 @@ window.WReason=err=>({
   w_unavailable:'Материал уже скрыт или недоступен.',
   w_reviewed:'Модератор уже проверил этот материал.'
 })[err?.message]
-window.WFeatures=function({db,me,modal,dialog,escape,ava,info,btn,toast,fail,go,route,media,updateForm,discard,needLogin}){
+window.WFeatures=function({db,me,plus,modal,dialog,escape,ava,info,btn,toast,fail,go,route,media,updateForm,discard,needLogin}){
   const $=(s,r=document)=>r.querySelector(s)
   const all=(s,r=document)=>[...r.querySelectorAll(s)]
   const protect=fn=>async e=>{try{await fn(e)}catch(err){dialog.close();fail(err)}}
@@ -51,7 +52,7 @@ window.WFeatures=function({db,me,modal,dialog,escape,ava,info,btn,toast,fail,go,
   }
   function drawPin(){
     pin.innerHTML=''
-    if(!current||route().mode!=='home'||route().video||route().following)return
+    if(!current||route().mode!=='home'||route().video||route().popular||route().following)return
     const compact=localStorage.getItem('w-collapsed-pin')===current.id
     pin.innerHTML=`<div class="pinned-row ${compact?'collapsed':''}">
       <button data-act="open" data-val="${current.id}">${icon('pin',17)}<b>Закреплено</b>${compact?'':`<span>${escape(current.content||'Медиа от основателя W')}</span>`}</button>
@@ -171,7 +172,7 @@ window.WFeatures=function({db,me,modal,dialog,escape,ava,info,btn,toast,fail,go,
     })
   }
   async function review(){
-    if(!me?.is_owner)return
+    if(!me?.is_owner&&!me?.staff)return
     if(!me.admin){
       modal('Панель модератора','<p>Для просмотра жалоб включите режим админа.</p><div class="confirm"><button class="primary" data-enable>Включить режим админа</button></div>','confirm-box')
       $('[data-enable]',dialog).onclick=protect(async e=>{
@@ -187,7 +188,7 @@ window.WFeatures=function({db,me,modal,dialog,escape,ava,info,btn,toast,fail,go,
     const [cases,mutes]=await Promise.all([db.review(),db.mutes()])
     if(!box.isConnected)return
     const render=()=>{
-      box.innerHTML=`<div class="review-stats"><strong>Жалобы · ${cases.length}</strong><button class="subtle" data-act="blocks">Блокировки</button></div>
+      box.innerHTML=`${me.is_owner?plus.button("admin","Управление W · галочки и роли"):""}<div class="review-stats"><strong>Жалобы · ${cases.length}</strong><button class="subtle" data-act="blocks">Блокировки</button></div>
         <p>3 жалобы скрывают материал. Два скрытия за сутки ограничивают отправку на час.</p>
         ${mutes.map((m,i)=>`<div class="muted-row"><span>@${escape(m.person.handle)} · мут до ${new Date(m.until_at).toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'})}</span><button class="subtle" data-lift="${i}">Снять мут</button></div>`).join('')}
         ${cases.map((r,i)=>`<section class="review-item" data-index="${i}"><strong>${r.kind==='post'?'Пост':'Ответ'} · @${escape(r.handle)}</strong>

@@ -138,16 +138,65 @@ window.createDemo = async function(notify) {
       if(blob) urls.set(p.id,URL.createObjectURL(blob))
     }
     const related=d.posts.filter(r=>r.repost_of===p.id)
-    return {...p,author:who(p.user_id),media_url:p.file?urls.get(p.id):window.W_SAMPLE_MEDIA?.[p.media_url]||p.media_url,
+    const gallery=[]
+    for(const id of p.files||[]){
+      if(!urls.has(id)){const item=await files('get',id);if(item)urls.set(id,URL.createObjectURL(item))}
+      if(urls.has(id))gallery.push(urls.get(id))
+    }
+    return {...p,gallery,author:who(p.user_id),media_url:p.file?urls.get(p.id):window.W_SAMPLE_MEDIA?.[p.media_url]||p.media_url,
       liked:!!me&&!!p.liked,saved:!!me&&!!p.saved,
       replies:d.comments.filter(c=>c.post_id===p.id).length,
       reposts:p.reposts+related.length,
       my_repost:related.find(r=>r.user_id===me?.id&&!r.content&&!r.file)?.id,
       original:!nested&&p.repost_of?await expand(d,d.posts.find(o=>o.id===p.repost_of),true):null}
   }
+  people.forEach((p,i)=>{p.member_no=i+1;p.created_at=p.created_at||stamp(1440*(72-i))})
+  const prefs=()=>JSON.parse(localStorage.getItem('w-demo-extra')||'{}')
+  const savePrefs=p=>localStorage.setItem('w-demo-extra',JSON.stringify({...prefs(),...p}))
+  const flag=(k,id,on)=>savePrefs({[k]:[...(prefs()[k]||[]).filter(n=>n!==id),...(on?[id]:[])]})
   return {
     me,
     demo:true,online:async()=>me?[{user_id:me.id}]:[],
+    extras:async id=>id===me?.id?prefs().profile:null,
+    async updateExtras(values,file){
+      const x={...prefs().profile,...values}
+      if(file){x.music=crypto.randomUUID();x.track=file.name;await files('put',x.music,file)}
+      if(x.status_text!==prefs().profile?.status_text)x.status_until=new Date(Date.now()+86400000).toISOString()
+      savePrefs({profile:x})
+    },
+    signed:async path=>URL.createObjectURL(await files('get',path)),
+    requests:async()=>[],requested:async()=>[],
+    ignored:async()=>(prefs().ignore||[]).map(peer=>({peer,person:who(peer)})),
+    async ignore(id,on){
+      flag('ignore',id,on)
+      if(on)localStorage.setItem(followKey,JSON.stringify(links().filter(pair=>!(pair.includes(me.id)&&pair.includes(id)))))
+    },
+    editPost:async(id,content)=>{
+      const d=read(),p=d.posts.find(x=>x.id===id&&x.user_id===me.id)
+      if(!p)throw Error('w_denied')
+      Object.assign(p,{content,edited_at:stamp(0),mentions:resolve(content)})
+      write(d,'posts','UPDATE',p)
+    },
+    lastSeen:async()=>({touched_at:stamp(5)}),
+    chatPin:async id=>prefs().pins?.includes(id),
+    setChatPin:async(id,on)=>flag('pins',id,on),
+    getDM:async id=>dm().find(m=>m.id===id),
+    async updateDM(id,{react_with,body}){
+      const rows=dm(),m=rows.find(m=>m.id===id)
+      if(react_with){
+        m.reactions=m.reactions||{}
+        if(m.reactions[me.id]===react_with)delete m.reactions[me.id]
+        else m.reactions[me.id]=react_with
+      }
+      if(body&&m.sender_id===me.id){m.body=body;m.edited_at=stamp(0)}
+      storeDM(rows,'UPDATE',m);return m
+    },
+    async totals(id,offset){
+      const d=read(),now=new Date(),date=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()-offset,1)).toISOString().slice(0,7)
+      const match=p=>p.user_id===id&&(offset===-1||p.created_at.startsWith(date))
+      const own=d.posts.filter(match)
+      return {posts:own.length,replies:d.comments.filter(match).length,likes:own.reduce((n,p)=>p.likes+n,0),reposts:own.reduce((n,p)=>p.reposts+n,0),followers:offset===1?0:social(who(id)).follower_count}
+    },
     heartbeat:async()=>{},typing:async()=>{},
     removed:async ids=>ids.filter(id=>!dm().some(m=>m.id===id)).map(message_id=>({message_id})),
     async removeMessage(msg,everyone){
@@ -227,7 +276,7 @@ window.createDemo = async function(notify) {
         if(!rows.has(id))rows.set(id,{...m,other_id:id,peer:who(id),unread:0})
         if(!m.is_read&&m.recipient_id===me.id)rows.get(id).unread++
       }
-      return [...rows.values()].slice(offset,offset+40)
+      return [...rows.values()].map(m=>({...m,pinned:!!prefs().pins?.includes(m.other_id)})).sort((a,b)=>Number(b.pinned)-Number(a.pinned)).slice(offset,offset+40)
     },
     unread:async()=>dm().filter(m=>m.recipient_id===me.id&&!m.is_read).length,
     async thread(id,before){
@@ -236,11 +285,11 @@ window.createDemo = async function(notify) {
       return rows.slice(start,start+40)
     },
     attachment:path=>files('get',path),
-    async sendMessage(recipient_id,body,file,shared_post=null){
+    async sendMessage(recipient_id,body,file,shared_post=null,reply_to=null){
       const peer=social(who(recipient_id))
       if(!peer?.followed||!peer.follows_me)throw Error('w_mutual')
       if(recipient_id===me.id||!who(recipient_id)||(!file&&!body.trim())||[...body].length>2000)throw Error('message')
-      const row={id:crypto.randomUUID(),sender_id:me.id,recipient_id,body,created_at:stamp(0),is_read:false,shared_post}
+      const row={id:crypto.randomUUID(),sender_id:me.id,recipient_id,body,created_at:stamp(0),is_read:false,shared_post,reply_to}
       if(file){
         row.attachment='dm-'+row.id;row.kind=file.type.startsWith('image/')?'image':'voice'
         await files('put',row.attachment,file)
@@ -261,6 +310,7 @@ window.createDemo = async function(notify) {
       const d=read()
       const followed=r.following?new Set(links().filter(([from])=>from===me?.id).map(([,to])=>to)):null
       let rows=d.posts.filter(p=>{
+        if(prefs().ignore?.includes(p.user_id)||r.popular&&Date.now()-Date.parse(p.created_at)>86400000)return false
         if(followed&&!followed.has(p.user_id))return false
         const origin=d.posts.find(o=>o.id===p.repost_of)
         if(r.post&&p.id!==r.post)return false
@@ -270,6 +320,10 @@ window.createDemo = async function(notify) {
         if(r.video&&p.media_type!=='video'&&origin?.media_type!=='video')return false
         return !r.q||[p,origin].filter(Boolean).some(x=>(x.content+' @'+who(x.user_id).handle+' '+who(x.user_id).username).toLowerCase().includes(r.q.toLowerCase()))
       })
+      if(r.popular){
+        const score=p=>p.likes+3*p.reposts+2*d.comments.filter(c=>c.post_id===p.id).length
+        rows.sort((a,b)=>score(b)-score(a))
+      }
       if(r.mode==='profile')rows.sort((a,b)=>Number(!!b.is_pinned)-Number(!!a.is_pinned))
       const pos=last?rows.findIndex(x=>x.id===last.id)+1:0
       return Promise.all(rows.slice(pos,pos+12).map(p=>expand(d,p)))
@@ -294,12 +348,14 @@ window.createDemo = async function(notify) {
       p.views_count++;write(d,'posts','UPDATE',p)
       return p.views_count
     },
-    async create(content,file,repost_of=null,poll_options=null) {
+    async create(content,file,repost_of=null,poll_options=null,other=[]) {
       const d=read()
       const p={id:crypto.randomUUID(),user_id:me.id,mentions:resolve(content),content,created_at:stamp(0),repost_of,views_count:0,likes:0,reposts:0}
       if(file) {
         p.file=true;p.media_type=file.type.startsWith('video/')?'video':'image'
         await files('put',p.id,file)
+        p.files=[]
+        for(const blob of other){const id=crypto.randomUUID();await files('put',id,blob);p.files.push(id)}
       }
       if(poll_options){p.poll_options=poll_options;p.poll_counts=poll_options.map(()=>0)}
       d.posts.unshift(p)
@@ -312,7 +368,7 @@ window.createDemo = async function(notify) {
       const ids=new Set([post.id])
       for(const p of d.posts.slice().reverse()) if(ids.has(p.repost_of))ids.add(p.id)
       for(const p of d.posts.filter(p=>ids.has(p.id)&&p.file)){
-        await files('delete',p.id);URL.revokeObjectURL(urls.get(p.id));urls.delete(p.id)
+        for(const id of [p.id,...(p.files||[])])await files('delete',id);URL.revokeObjectURL(urls.get(p.id));urls.delete(p.id)
       }
       d.posts=d.posts.filter(p=>!ids.has(p.id));d.comments=d.comments.filter(c=>!ids.has(c.post_id))
       write(d,'posts','DELETE',{id:post.id})

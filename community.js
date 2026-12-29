@@ -3,6 +3,7 @@ window.WCommunity=function({db,me,feed,dialog,modal,escape,ava,info,when,go,toas
   let unread=0,version=0,serial=0,refreshTimer,countTimer,lookupTimer,active,blocks=[],page=null
   const $=(s,node=document)=>node.querySelector(s)
   const kinds={
+    system:['alerts','Объявление W'],request:['users','Заявка на подписку'],accepted:['check','Заявка принята'],
     like:['heart','Лайк на ваш пост'],follow:['users','Новая подписка на вас'],
     reply:['chat','Ответ в обсуждении'],repost:['repeat','Репост вашей записи'],mention:['mention','Вас упомянули']
   }
@@ -19,10 +20,10 @@ window.WCommunity=function({db,me,feed,dialog,modal,escape,ava,info,when,go,toas
   }
   function row(a){
     const who=a.person,[shape,label]=kinds[a.kind]
-    const preview=a.reply?.content||a.post?.content||''
+    const preview=a.notice||a.reply?.content||a.post?.content||''
     return `<div class="activity ${a.is_read?'':'new'}" data-alert="${a.id}">
       <button class="actor" data-act="author" data-val="${escape(who.handle)}" aria-label="Профиль @${escape(who.handle)}">${ava(who,43)}<i class="kind-${a.kind}">${icon(shape,14)}</i></button>
-      <button class="activity-link" data-act="${a.post_id?'alertPost':'author'}" data-val="${escape(a.post_id||who.handle)}" data-comment="${escape(a.comment_id)}">
+      <button class="activity-link ${a.kind==='system'?'notice-full':''}" ${a.kind==='request'?'data-plus="requests"':''} data-act="${a.kind==='request'?'noop':a.post_id?'alertPost':'author'}" data-val="${escape(a.post_id||who.handle)}" data-comment="${escape(a.comment_id)}">
         ${info(who,a.created_at,false)}<span>${label}</span>${preview?`<small>${escape(preview)}</small>`:''}
       </button></div>`
   }
@@ -99,12 +100,12 @@ window.WCommunity=function({db,me,feed,dialog,modal,escape,ava,info,when,go,toas
   document.addEventListener('pointerdown',e=>{if(active&&!active.box.contains(e.target))clear()},true)
 
   function controls(a){
-    if(!me?.is_owner)return ''
+    if(!me?.is_owner&&!me?.staff)return ''
     if(me.id===a.id)return `<div class="owner-tools">${icon('shield',19)}<span>Режим админа</span>
       <button class="block-list" data-act="review">Панель модератора</button>
       ${me.admin?'<button class="block-list" data-act="blocks">Блокировки</button>':''}
       <button class="mode-switch" role="switch" aria-label="Режим админа" aria-checked="${!!me.admin}" data-act="mode"></button></div>`
-    if(!me.admin)return ''
+    if(!me.admin||a.is_owner)return ''
     const node=`<div class="owner-tools">${icon('shield',18)}<span>Модерация</span>
       <button data-act="block" data-val="${a.id}" class="block-person" disabled>Проверяем…</button></div>`
     db.blocks().then(list=>{

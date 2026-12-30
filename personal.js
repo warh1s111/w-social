@@ -19,19 +19,16 @@ window.WPersonal=function({db,me,plus,demo,dialog,modal,feed,ava,author,info,btn
     if(t===ticket){counter=n;badge()}
   }
 
-  // Decode and re-encode on the device so the original photo stays local.
+  // Keep the original GIF only for the profile. Lists use a small square still.
   async function crop(file,ratio=1){
-    if(ratio===1&&file.type==='image/gif'&&file.size<=5242880){
-      const img=await createImageBitmap(file),ok=img.width*img.height<=12000000
-      img.close()
-      if(ok)return file
-    }
-    if(!['image/png','image/jpeg','image/webp'].includes(file.type)||!file.size||file.size>5242880)throw Error('type')
+    const gif=ratio===1&&file.type==='image/gif'
+    if((!gif&&!['image/png','image/jpeg','image/webp'].includes(file.type))||!file.size||file.size>5242880)throw Error('type')
     const photo=await createImageBitmap(file)
     try{
+      if(gif&&photo.width*photo.height>12000000)throw Error('size')
       const width=Math.min(photo.width,photo.height*ratio),height=width/ratio
       const canvas=document.createElement('canvas')
-      canvas.width=Math.min(ratio===1?512:1500,width);canvas.height=Math.max(1,Math.round(canvas.width/ratio))
+      canvas.width=Math.min(gif?192:ratio===1?512:1500,width);canvas.height=Math.max(1,Math.round(canvas.width/ratio))
       const ctx=canvas.getContext('2d')
       ctx.imageSmoothingQuality='high'
       ctx.drawImage(photo,(photo.width-width)/2,(photo.height-height)/2,width,height,0,0,canvas.width,canvas.height)
@@ -51,7 +48,7 @@ window.WPersonal=function({db,me,plus,demo,dialog,modal,feed,ava,author,info,btn
         <div><div class="avatar-controls">
           <button type="button" class="profile-button upload-avatar">${icon('camera',17)} Сменить фото</button>
           <button type="button" class="remove-avatar">Убрать</button>
-        </div><small>JPG, PNG, GIF или WebP до 5 МБ</small></div>
+        </div><small>JPG, PNG, GIF или WebP до 5 МБ. GIF оживает только в шапке профиля.</small></div>
         <input hidden name="photo" type="file" accept="image/jpeg,image/png,image/webp,image/gif" aria-label="Фото профиля">
       </div>
       <label>Отображаемое имя<input name="username" autocomplete="off" value="${escape(me.username)}" placeholder="Как вас называть?" aria-describedby="hint-username" readonly required>
@@ -67,7 +64,7 @@ window.WPersonal=function({db,me,plus,demo,dialog,modal,feed,ava,author,info,btn
     </form>`,'settings-modal')
     const f=$('.settings-form',dialog),fields=f.elements
     const warn=$('.form-warning',f),submit=$('[type=submit]',f),view=$('.avatar-view',f)
-    let avatar,cover,processing=false,busy=false
+    let avatar,avatarStill,cover,processing=false,busy=false
     const identity={username:me.username,handle:me.handle}
     const hints={username:'Раз в 7 дней · до 80 символов',handle:'Раз в 30 дней · до 40 символов, a–z, цифры и _'}
     let unlockTimer
@@ -133,16 +130,17 @@ window.WPersonal=function({db,me,plus,demo,dialog,modal,feed,ava,author,info,btn
         try{
           const blob=await crop(file,ratio)
           if(!f.isConnected)return
-          save(blob)
+          if(ratio===1&&file.type==='image/gif')save(file,blob)
+          else save(blob)
           const url=URL.createObjectURL(blob),pic=new Image()
           pic.alt=ratio===1?'Новое фото профиля':'Новая обложка'
           pic.onload=pic.onerror=()=>URL.revokeObjectURL(url)
           pic.src=url;view.replaceChildren(pic);remove.hidden=false
-        }catch{warn.textContent='Выберите корректное изображение JPG, PNG или WebP до 5 МБ.'}
+        }catch{warn.textContent=ratio===1?'Выберите JPG, PNG, GIF или WebP до 5 МБ. Для GIF максимум 12 Мп.':'Выберите корректное изображение JPG, PNG или WebP до 5 МБ.'}
         finally{processing=false;submit.disabled=false}
       }
     }
-    editor('avatar',fields.photo,view,me.avatar_url||Number.isInteger(me.portrait),1,b=>avatar=b)
+    editor('avatar',fields.photo,view,me.avatar_url||Number.isInteger(me.portrait),1,(b,still)=>{avatar=b;avatarStill=still})
     editor('cover',fields.banner,$('.cover-view',f),me.cover_url,4,b=>cover=b)
     f.onsubmit=async e=>{
       e.preventDefault()
@@ -159,7 +157,7 @@ window.WPersonal=function({db,me,plus,demo,dialog,modal,feed,ava,author,info,btn
         const changes={bio,accept_messages:fields.receive.checked,accent:fields.accent.value,private_account:fields.privateAccount.checked}
         if(!fields.username.readOnly&&username!==identity.username)changes.username=username
         if(!fields.handle.readOnly&&handle!==identity.handle)changes.handle=handle
-        const result=await db.saveProfile(changes,avatar,cover)
+        const result=await db.saveProfile(changes,avatar,cover,avatarStill)
         if(f.isConnected&&dialog.open)dialog.close()
         toast(result||'Профиль обновлён',!!result)
         await saved().catch(fail)

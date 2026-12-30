@@ -29,7 +29,7 @@ window.WFollows=function({db,me,plus,dialog,modal,ava,author,info,rich,escape,to
     }
     root.innerHTML=`<section class="panel profile-card">
       <div class="cover">${safeURL(a.cover_url)?`<img src="${escape(safeURL(a.cover_url))}" alt="Обложка профиля" referrerpolicy="no-referrer">`:''}</div>
-      <div class="profile-actions">${ava(a,78)}<div class="profile-controls">${control}</div></div>
+      <div class="profile-actions">${ava(a,78,true)}<div class="profile-controls">${control}</div></div>
       <div class="profile-identity">${info(a)}</div>
       ${!mine&&a.accept_messages===false?'<span class="dm-closed">Личные сообщения закрыты</span>':!mine&&me&&!(a.followed&&a.follows_me)?'<span class="dm-closed">Написать можно после взаимной подписки</span>':''}
       <div class="text">${rich(a.bio)}</div>

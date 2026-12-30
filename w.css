@@ -1289,3 +1289,11 @@ body.moderator .review-tabs [aria-pressed=true]{background:#172d2a;color:#8df0d3
  .directory-feed .plus-row .badge[aria-label^="Вход"]{display:none}
  .directory-modal .plus-row .badge[aria-label^="Вход"]{display:none}
 }
+.avatar canvas{display:block;position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:50%;pointer-events:none}
+.photo.still-gif canvas,.preview canvas{display:block;max-width:100%;max-height:min(65vh,590px);object-fit:contain}
+.photo.still-gif canvas{width:100%;cursor:zoom-in}
+.preview canvas{max-height:36vh;border-radius:10px;margin:auto}
+.preview.many canvas,.gallery .photo.still-gif canvas{width:100%;height:100%;object-fit:cover;min-height:0;max-height:none}
+.photo.still-gif>span{position:absolute;bottom:10px;left:10px;border:1px solid #ffffff40;background:#06070bc9;color:white;font-size:12px;line-height:20px;font-weight:720;padding:0 6px;border-radius:6px;pointer-events:none}
+.lightbox canvas{cursor:auto;max-height:100%;max-width:100%;object-fit:contain}
+.lightbox .play-gif{position:absolute;bottom:calc(24px + env(safe-area-inset-bottom));box-shadow:0 4px 20px #0005}

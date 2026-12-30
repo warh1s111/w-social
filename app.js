@@ -81,12 +81,27 @@
     }
     return html+escape(raw?.slice(pos))
   }
-  function ava(a,size=44){
+  const isGif=src=>/^data:image\/gif[;,]|\.gif(?:[?#]|$)|[?&](?:format|fm)=gif(?:&|$)/i.test(src)
+  function avatarImage(src,profile){
+    if(!src)return ''
+    // Older uploads have only a GIF. Never put an animated image in a list.
+    if(!profile&&isGif(src))return `<canvas data-still="${escape(src)}" aria-hidden="true"></canvas>`
+    const full=profile?src.replace(/(\/avatars\/[a-f0-9-]{36})-gif\.webp(?=[?#]|$)/i,'$1.gif'):src
+    const fallback=full!==src?`data-fallback="${escape(src)}"`:''
+    return `<img src="${escape(full)}" ${fallback} referrerpolicy="no-referrer" decoding="async" loading="${profile?'eager':'lazy'}" alt="">`
+  }
+  function ava(a,size=44,profile=false){
     const src=safeURL(a?.avatar_url),i=a?.portrait
     const bg=Number.isInteger(i)?`background-position:${i%3*50}% ${Math.floor(i/3)*50}%`:''
-    return `<span data-person="${escape(a?.id)}" class="avatar ${plus?.onAir(a?.id)?'on-air':''} ${bg?'sample':''} ${extra?.online(a?.id)?'is-online':''}" style="--s:${size}px;${bg}">${bg?'':escape(a?.username?.[0]?.toUpperCase()||'W')}${src?`<img src="${escape(src)}" referrerpolicy="no-referrer" alt="">`:''}<i class="online-mark" title="В сети" aria-label="В сети"></i>${plus?.liveTag(a?.id)||''}</span>`
+    return `<span data-person="${escape(a?.id)}" class="avatar ${plus?.onAir(a?.id)?'on-air':''} ${bg?'sample':''} ${extra?.online(a?.id)?'is-online':''}" style="--s:${size}px;${bg}">${bg?'':escape(a?.username?.[0]?.toUpperCase()||'W')}${avatarImage(src,profile)}<i class="online-mark" title="В сети" aria-label="В сети"></i>${plus?.liveTag(a?.id)||''}</span>`
   }
-  document.addEventListener('error',e=>{if(e.target.matches?.('.avatar img'))e.target.remove()},true)
+  document.addEventListener('error',e=>{
+    const img=e.target
+    if(!img.matches?.('.avatar img'))return
+    if(!img.dataset.fallback){img.remove();return}
+    img.src=img.dataset.fallback
+    delete img.dataset.fallback
+  },true)
   const verified=a=>(a.is_owner?`<span class="badge gold" title="Владелец W" aria-label="Владелец W">${icon('owner',18)}</span>`:'')+(a.is_verified?`<span class="badge blue" title="Подтверждённый профиль">${icon('verified',17)}</span>`:'')+(plus?.badge(a)||'')
   function platform({provider}){
     if(provider!=='google'&&provider!=='twitch')return ''
@@ -102,7 +117,13 @@
     const url=escape(safeURL(p.media_url))
     if(p.media_type==='image'){
       const photos=[p.media_url,...(p.gallery||[])]
-      const items=photos.map((u,i)=>`<button class="photo" data-act="light" title="Открыть фотографию"><img ${src(u)} alt="Фото ${i+1} · @${escape(p.author?.handle||p.handle)}" loading="lazy" referrerpolicy="no-referrer"></button>`).join('')
+      const items=photos.map((u,i)=>{
+        if(isGif(u)){
+          const source=u.startsWith('wall/')?'data-wall="'+escape(u.slice(5))+'"':'data-still="'+escape(safeURL(u))+'"'
+          return `<button class="photo still-gif" data-act="light" aria-label="Открыть GIF" title="Открыть GIF"><canvas ${source}></canvas><span>GIF</span></button>`
+        }
+        return `<button class="photo" data-act="light" title="Открыть фотографию"><img ${src(u)} alt="Фото ${i+1} · @${escape(p.author?.handle||p.handle)}" loading="lazy" referrerpolicy="no-referrer"></button>`
+      }).join('')
       return photos.length===1?items:`<div class="gallery count-${photos.length}">${items}</div>`
     }
     return `<div class="movie"><video playsinline controls preload="metadata" ${url==='wave.mp4'||url.startsWith('data:video/')?'poster="wave.jpg"':''} ${src(p.media_url)}></video>${btn('videoLight','Развернуть видео','expand',18)}</div>`
@@ -353,7 +374,12 @@
     f.urls=files.map(file=>URL.createObjectURL(file))
     const preview=$('.preview',f)
     preview.classList.toggle('many',files.length>1)
-    preview.innerHTML=files.map((file,i)=>`<div class="preview-one"><${file.type.startsWith('video')?'video controls playsinline':'img alt="Предпросмотр"'} src="${f.urls[i]}">${file.type.startsWith('video')?'</video>':''}${btn('clear','Убрать файл','close',18,'icon-btn','data-val="'+i+'"')}</div>`).join('')
+    preview.innerHTML=files.map((file,i)=>{
+      const url=f.urls[i]
+      const item=file.type==='image/gif'?`<canvas data-still="${url}" aria-label="Предпросмотр GIF"></canvas>`:
+        file.type.startsWith('video')?`<video controls playsinline src="${url}"></video>`:`<img alt="Предпросмотр" src="${url}">`
+      return `<div class="preview-one">${item}${btn('clear','Убрать файл','close',18,'icon-btn','data-val="'+i+'"')}</div>`
+    }).join('')
     updateForm(f);plus.persist(f)
   }
   document.addEventListener('change',e=>{
@@ -880,6 +906,26 @@
         break
       }
       case 'light':{
+        if(el.matches('.still-gif')){
+          const frame=$('canvas',el)
+          if(!frame?.dataset.ready)return
+          modal('GIF','<canvas aria-label="Первый кадр GIF"></canvas><button type="button" class="play-gif primary">Воспроизвести GIF</button>','lightbox')
+          const copy=$('canvas',dialog),play=$('.play-gif',dialog)
+          copy.width=frame.width;copy.height=frame.height
+          copy.getContext('2d').drawImage(frame,0,0)
+          play.onclick=async()=>{
+            play.disabled=true
+            try{
+              const src=frame.dataset.wall?await plus.signed(frame.dataset.wall):frame.dataset.still
+              if(!play.isConnected)return
+              const img=new Image()
+              img.alt='GIF';img.referrerPolicy='no-referrer'
+              img.onerror=()=>{img.replaceWith(copy);play.hidden=false;play.disabled=false;toast('Не удалось открыть GIF',true)}
+              img.src=src;copy.replaceWith(img);play.hidden=true
+            }catch(err){play.disabled=false;fail(err)}
+          }
+          break
+        }
         const src=$('img',el).src
         modal('Фотография',`<img src="${escape(src)}" alt="Фотография в полном размере" referrerpolicy="no-referrer">`,'lightbox')
         break

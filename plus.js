@@ -134,6 +134,31 @@ window.WPlus=function({db,me,demo,ava,info,refreshMembers,escape:esc,dialog,moda
   document.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' ')openLive(e)},true)
 
   const mediaCache=new Map()
+  // Only for old GIF avatars. Keep small, inert frames, never live image elements.
+  const avatars=new Map()
+  async function firstFrame(src,avatar){
+    if(!src)throw Error('Missing GIF')
+    const img=new Image()
+    img.referrerPolicy='no-referrer'
+    img.src=src
+    await img.decode()
+    const w=img.naturalWidth,h=img.naturalHeight
+    const scale=Math.min(1,(avatar?192:1440)/Math.max(w,h))
+    const still=document.createElement('canvas')
+    still.width=Math.max(1,Math.round(w*scale));still.height=Math.max(1,Math.round(h*scale))
+    const ctx=still.getContext('2d')
+    ctx.imageSmoothingQuality='high'
+    ctx.drawImage(img,0,0,still.width,still.height)
+    return still
+  }
+  function avatarFrame(url){
+    if(!avatars.has(url)){
+      if(avatars.size>=64)avatars.delete(avatars.keys().next().value)
+      const request=firstFrame(url,true).catch(e=>{avatars.delete(url);throw e})
+      avatars.set(url,request)
+    }
+    return avatars.get(url)
+  }
   const signed=async path=>{
     let item=mediaCache.get(path)
     if(!item||item.until<Date.now()){
@@ -146,14 +171,28 @@ window.WPlus=function({db,me,demo,ava,info,refreshMembers,escape:esc,dialog,moda
     if(!isIntersecting||!n.isConnected)return
     lazy.unobserve(n)
     try{
-      const url=await signed(n.dataset.wall)
-      if(n.isConnected)n.src=url
-    }catch{n.replaceWith('Вложение недоступно')}
+      const url=n.dataset.wall?await signed(n.dataset.wall):n.dataset.still
+      if(!n.isConnected)return
+      if(n.tagName!=='CANVAS'){n.src=url;return}
+      const frame=await (n.closest('.avatar')?avatarFrame(url):firstFrame(url,false))
+      if(!n.isConnected)return
+      n.width=frame.width;n.height=frame.height
+      n.getContext('2d').drawImage(frame,0,0)
+      n.dataset.ready='1'
+    }catch{if(n.closest('.avatar'))n.remove();else n.replaceWith('Вложение недоступно')}
   }),{rootMargin:'500px'})
+  const lazyMedia='[data-wall],canvas[data-still]'
+  function observeMedia(nodes,added){
+    const change=el=>added?lazy.observe(el):lazy.unobserve(el)
+    for(const node of nodes)if(node.nodeType===1){
+      if(node.matches(lazyMedia))change(node)
+      all(lazyMedia,node).forEach(change)
+    }
+  }
   new MutationObserver(records=>{
     for(const r of records){
-      for(const n of r.removedNodes)if(n.nodeType===1)all('[data-wall]',n).forEach(el=>lazy.unobserve(el))
-      for(const n of r.addedNodes)if(n.nodeType===1)all('[data-wall]',n).forEach(el=>lazy.observe(el))
+      observeMedia(r.removedNodes,false)
+      observeMedia(r.addedNodes,true)
     }
   }).observe(document.body,{childList:true,subtree:true})
   function prefs(){
@@ -587,7 +626,7 @@ window.WPlus=function({db,me,demo,ava,info,refreshMembers,escape:esc,dialog,moda
     try{localStorage.removeItem(draftKey(f))}catch{}
     $('.draft-label',f).textContent=''
   }
-  return {init,guide,welcome,prepare,directory,leaveDirectory,browse,streams,refreshLive,liveCount,prefs,profile,badge,locked,requested:id=>requested.has(id),liveTag,onAir:id=>live.has(id),
+  return {init,guide,welcome,prepare,directory,leaveDirectory,browse,streams,refreshLive,liveCount,prefs,profile,badge,locked,signed,requested:id=>requested.has(id),liveTag,onAir:id=>live.has(id),
     request:async(id,on)=>{await db.request(id,on);if(on)requested.add(id);else requested.delete(id)},
     editPost:p=>edit('Изменить пост',p.content,postLimit(),async v=>{await db.editPost(p.id,v);await reload()}),
     edit,button,persist,restore,clearDraft}

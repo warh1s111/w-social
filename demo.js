@@ -131,16 +131,17 @@ window.createDemo = async function(notify) {
     return Object.fromEntries(matches.map(p=>[p.handle,p.id]))
   }
   const urls=new Map()
+  const localMedia=file=>URL.createObjectURL(file)+(file.type==='image/gif'?'#image.gif':'')
   async function expand(d,p,nested=false) {
     if(!p) return null
     if(p.file && !urls.has(p.id)){
       const blob=await files('get',p.id)
-      if(blob) urls.set(p.id,URL.createObjectURL(blob))
+      if(blob) urls.set(p.id,localMedia(blob))
     }
     const related=d.posts.filter(r=>r.repost_of===p.id)
     const gallery=[]
     for(const id of p.files||[]){
-      if(!urls.has(id)){const item=await files('get',id);if(item)urls.set(id,URL.createObjectURL(item))}
+      if(!urls.has(id)){const item=await files('get',id);if(item)urls.set(id,localMedia(item))}
       if(urls.has(id))gallery.push(urls.get(id))
     }
     return {...p,gallery,author:who(p.user_id),media_url:p.file?urls.get(p.id):window.W_SAMPLE_MEDIA?.[p.media_url]||p.media_url,
@@ -370,7 +371,11 @@ window.createDemo = async function(notify) {
       const ids=new Set([post.id])
       for(const p of d.posts.slice().reverse()) if(ids.has(p.repost_of))ids.add(p.id)
       for(const p of d.posts.filter(p=>ids.has(p.id)&&p.file)){
-        for(const id of [p.id,...(p.files||[])])await files('delete',id);URL.revokeObjectURL(urls.get(p.id));urls.delete(p.id)
+        for(const id of [p.id,...(p.files||[])]){
+          await files('delete',id)
+          if(urls.has(id))URL.revokeObjectURL(urls.get(id).split('#')[0])
+          urls.delete(id)
+        }
       }
       d.posts=d.posts.filter(p=>!ids.has(p.id));d.comments=d.comments.filter(c=>!ids.has(c.post_id))
       write(d,'posts','DELETE',{id:post.id})

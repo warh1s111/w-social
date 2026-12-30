@@ -229,7 +229,7 @@ window.createCloud = async function (notify) {
     },
     isFollowing:async following_id=>!!await result(db.from('follows').select('following_id').match({follower_id:uid,following_id}).maybeSingle()),
     nameStatus:()=>result(db.from('w_my_names').select('*').single()),
-    async saveProfile(changes,avatar,cover){
+    async saveProfile(changes,avatar,cover,avatarStill){
       const patch={...changes},fresh=[],obsolete=[]
       let saved
       try{
@@ -238,11 +238,20 @@ window.createCloud = async function (notify) {
           const prefix=uid+'/'+folder+'/',base=media.getPublicUrl(prefix).data.publicUrl
           const previous=me[key]?.startsWith(base)?me[key].slice(base.length):null
           if(previous&&/^[a-f0-9-]+\.(webp|gif)$/.test(previous))obsolete.push(prefix+previous)
+          if(key==='avatar_url'&&/^[a-f0-9-]{36}-gif\.webp$/.test(previous)){
+            obsolete.push(prefix+previous,prefix+previous.replace('-gif.webp','.gif'))
+          }
           patch[key]=null
           if(blob){
-            const path=prefix+crypto.randomUUID()+(blob.type==='image/gif'?'.gif':'.webp')
+            const stem=prefix+crypto.randomUUID()
+            let path=stem+(blob.type==='image/gif'?'.gif':'.webp')
             await result(media.upload(path,blob,{contentType:blob.type,upsert:false}))
             fresh.push(path)
+            if(key==='avatar_url'&&blob.type==='image/gif'&&avatarStill){
+              path=stem+'-gif.webp'
+              await result(media.upload(path,avatarStill,{contentType:'image/webp',upsert:false}))
+              fresh.push(path)
+            }
             patch[key]=media.getPublicUrl(path).data.publicUrl
           }
         }

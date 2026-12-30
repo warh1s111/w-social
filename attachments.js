@@ -187,7 +187,8 @@ window.WAttachments=function({db,form,timeline,resize,senderAvatar}){
     for(const {url} of loaded.values())URL.revokeObjectURL(url)
     loaded.clear()
     document.removeEventListener('paste',paste)
-    window.removeEventListener('pagehide',stop)
+    window.removeEventListener('pagehide',leavePage)
+    document.removeEventListener('visibilitychange',hidden)
   }
   function show(blob){
     reset()
@@ -212,6 +213,39 @@ window.WAttachments=function({db,form,timeline,resize,senderAvatar}){
     const pic=[...e.clipboardData.files].find(f=>f.type.startsWith('image/'))
     if(pic){e.preventDefault();image(pic)}
   }
+  let hold=null,locked=false,cancelled=false
+  function state(){
+    if(!mic)return
+    mic.classList.toggle('is-held',!!hold&&!locked)
+    mic.classList.toggle('is-locked',locked)
+    const hint=draft.querySelector('.rec-hint')
+    if(hint)hint.textContent=locked?'Без удержания':'Потяните вверх'
+  }
+  function finishHold(e,aborted=false){
+    if(!hold||e.pointerId!==hold.id)return
+    const tap=performance.now()-hold.at<300
+    hold=null
+    if(aborted){cancelled=true;locked=false;stop()}
+    else if(locked||tap)locked=true
+    else{if(waiting)cancelled=true;stop()}
+    state()
+  }
+  function press(e){
+    if(!e.isPrimary||e.button!==0||form.busy||waiting||closed)return
+    e.preventDefault()
+    if(recording){stop();return}
+    if(file){warning.textContent='Сначала отправьте или уберите текущее вложение.';return}
+    mic.setPointerCapture(e.pointerId)
+    hold={id:e.pointerId,y:e.clientY,at:performance.now()}
+    locked=false;state();record()
+  }
+  function leavePage(){
+    if(hold||waiting||recording){
+      hold=null;locked=false;cancelled=true
+      stop();state()
+    }
+  }
+  function hidden(){if(document.hidden)leavePage()}
   async function record(){
     if(form.busy||waiting||closed)return
     if(recording){stop();return}
@@ -219,12 +253,13 @@ window.WAttachments=function({db,form,timeline,resize,senderAvatar}){
     if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder){
       warning.textContent='Для записи голоса откройте сайт по HTTPS в браузере с поддержкой микрофона.';return
     }
+    cancelled=false
     warning.textContent=''
     active?.pause()
     waiting=true;resize()
     try{
       const live=await navigator.mediaDevices.getUserMedia({audio:true})
-      if(closed||!form.isConnected){live.getTracks().forEach(t=>t.stop());return}
+      if(cancelled||closed||!form.isConnected){live.getTracks().forEach(t=>t.stop());return}
       stream=live
       const type=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus','audio/webm'].find(t=>MediaRecorder.isTypeSupported(t))
       if(!type)throw Error('format')
@@ -237,25 +272,26 @@ window.WAttachments=function({db,form,timeline,resize,senderAvatar}){
         recording=false;tracksOff()
         if(closed)return
         mic.innerHTML=icon('mic',20);mic.title='Записать голосовое';mic.setAttribute('aria-label',mic.title)
-        mic.classList.remove('recording')
-        if(!failed)show(new Blob(chunks,{type:type.split(';')[0]}))
+        hold=null;locked=false;state();mic.classList.remove('recording')
+        if(!failed&&!cancelled)show(new Blob(chunks,{type:type.split(';')[0]}))
         else reset()
       }
       recorder.start()
       recording=true
       mic.innerHTML=icon('stop',20);mic.title='Остановить запись';mic.setAttribute('aria-label',mic.title)
       mic.classList.add('recording')
-      draft.innerHTML='<span class="rec-clock"></span><button type="button" class="subtle">Отменить</button>'
+      draft.innerHTML='<span class="rec-clock"></span><span class="rec-hint"></span><button type="button" class="subtle">Отменить</button>'
+      state()
       draft.lastElementChild.onclick=()=>{failed=true;stop()}
       const started=Date.now()
       const tick=()=>{
         const s=Math.floor((Date.now()-started)/1000)
-        draft.firstElementChild.textContent='Запись  '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0')+' / 2:00'
+        draft.firstElementChild.textContent=Math.floor(s/60)+':'+String(s%60).padStart(2,'0')+' / 2:00'
         if(s>=120)stop()
       }
       tick();clock=setInterval(tick,250)
     }catch(err){
-      tracksOff();recording=false
+      tracksOff();recording=false;hold=null;locked=false;state()
       warning.textContent=err.name==='NotAllowedError'?'Разрешите сайту доступ к микрофону в браузере.':'Запись недоступна. Проверьте микрофон и поддержку записи в браузере.'
     }finally{waiting=false;if(!closed)resize()}
   }
@@ -263,8 +299,19 @@ window.WAttachments=function({db,form,timeline,resize,senderAvatar}){
     browse.onclick=()=>picker.click()
     picker.onchange=()=>{if(picker.files[0])image(picker.files[0]);picker.value=''}
     document.addEventListener('paste',paste)
-    mic.onclick=record
-    window.addEventListener('pagehide',stop)
+    mic.title='Удерживайте для записи или нажмите один раз. Вверх — закрепить.'
+    mic.insertAdjacentHTML('afterend',`<span class="rec-lock" aria-hidden="true">${icon('lock',17)}${icon('up',14)}</span>`)
+    mic.onpointerdown=press
+    mic.onpointermove=e=>{
+      if(!hold||e.pointerId!==hold.id||locked)return
+      if(hold.y-e.clientY>=54){locked=true;state()}
+    }
+    mic.onpointerup=e=>finishHold(e)
+    mic.onpointercancel=mic.onlostpointercapture=e=>finishHold(e,true)
+    mic.oncontextmenu=e=>e.preventDefault()
+    mic.onclick=e=>{if(e.detail===0&&!waiting){locked=true;record()}}
+    document.addEventListener('visibilitychange',hidden)
+    window.addEventListener('pagehide',leavePage)
   }
   async function fill(node,row){
     const path=row.attachment
@@ -298,8 +345,8 @@ window.WAttachments=function({db,form,timeline,resize,senderAvatar}){
     sync(busy){
       form.busy=busy
       browse.disabled=busy||recording||waiting
-      mic.disabled=busy||waiting
-      const remove=draft.querySelector('.remove-draft,.rec-clock + button')
+      mic.disabled=busy||waiting&&!hold
+      const remove=draft.querySelector('.remove-draft,.rec-hint + button')
       if(remove)remove.disabled=busy
     }}
 }

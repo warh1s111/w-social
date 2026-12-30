@@ -158,12 +158,14 @@ window.createDemo = async function(notify) {
     me,
     demo:true,online:async()=>me?[{user_id:me.id}]:[],
     extras:async id=>id===me?.id?prefs().profile:null,
-    async updateExtras(values,file){
+    async updateExtras(values){
       const x={...prefs().profile,...values}
-      if(file){x.music=crypto.randomUUID();x.track=file.name;await files('put',x.music,file)}
-      if(x.status_text!==prefs().profile?.status_text)x.status_until=new Date(Date.now()+86400000).toISOString()
+      if(x.status_text!==prefs().profile?.status_text||x.days!==prefs().profile?.days||Date.parse(x.status_until)<=Date.now())x.status_until=new Date(Date.now()+(x.days||1)*86400000).toISOString()
       savePrefs({profile:x})
     },
+    requestCount:async()=>0,
+    directory:async(type,q='',offset=0)=>people.filter(p=>type==='requests'?false:type==='ignored'?(prefs().ignore||[]).includes(p.id):type==='verified'?p.is_owner||p.is_verified:true)
+      .filter(p=>p.handle.startsWith(q.trim().replace(/^@/,'').toLowerCase())).map(p=>social(p)).slice(offset,offset+24),
     signed:async path=>URL.createObjectURL(await files('get',path)),
     requests:async()=>[],requested:async()=>[],
     ignored:async()=>(prefs().ignore||[]).map(peer=>({peer,person:who(peer)})),
@@ -212,11 +214,11 @@ window.createDemo = async function(notify) {
       if(!p||p.my_vote||!p.poll_options?.[choice-1])throw Error('w_poll')
       p.poll_counts[choice-1]++;p.my_vote=choice;write(d,'posts','UPDATE',p)
     },
-    async report(kind,subject,reason){
+    async report(kind,subject,reason,explanation){
       const d=read()
       d.reports??=[]
       if(d.reports.some(r=>r.subject===subject))throw Object.assign(Error(),{code:'23505'})
-      d.reports.push({kind,subject,reason})
+      d.reports.push({kind,subject,reason,explanation})
       localStorage.setItem(key,JSON.stringify(d))
     },
     review:async()=>[],mutes:async()=>[],

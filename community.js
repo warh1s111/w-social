@@ -3,7 +3,7 @@ window.WCommunity=function({db,me,feed,dialog,modal,escape,ava,info,when,go,toas
   let unread=0,version=0,serial=0,refreshTimer,countTimer,lookupTimer,active,blocks=[],page=null
   const $=(s,node=document)=>node.querySelector(s)
   const kinds={
-    system:['alerts','Объявление W'],request:['users','Заявка на подписку'],accepted:['check','Заявка принята'],
+    system:['alerts','Сообщение W'],accepted:['check','Заявка принята'],
     like:['heart','Лайк на ваш пост'],follow:['users','Новая подписка на вас'],
     reply:['chat','Ответ в обсуждении'],repost:['repeat','Репост вашей записи'],mention:['mention','Вас упомянули']
   }
@@ -23,7 +23,7 @@ window.WCommunity=function({db,me,feed,dialog,modal,escape,ava,info,when,go,toas
     const preview=a.notice||a.reply?.content||a.post?.content||''
     return `<div class="activity ${a.is_read?'':'new'}" data-alert="${a.id}">
       <button class="actor" data-act="author" data-val="${escape(who.handle)}" aria-label="Профиль @${escape(who.handle)}">${ava(who,43)}<i class="kind-${a.kind}">${icon(shape,14)}</i></button>
-      <button class="activity-link ${a.kind==='system'?'notice-full':''}" ${a.kind==='request'?'data-plus="requests"':''} data-act="${a.kind==='request'?'noop':a.post_id?'alertPost':'author'}" data-val="${escape(a.post_id||who.handle)}" data-comment="${escape(a.comment_id)}">
+      <button class="activity-link ${a.kind==='system'?'notice-full':''}" data-act="${a.post_id?'alertPost':'author'}" data-val="${escape(a.post_id||who.handle)}" data-comment="${escape(a.comment_id)}">
         ${info(who,a.created_at,false)}<span>${label}</span>${preview?`<small>${escape(preview)}</small>`:''}
       </button></div>`
   }
@@ -105,16 +105,9 @@ window.WCommunity=function({db,me,feed,dialog,modal,escape,ava,info,when,go,toas
       <button class="block-list" data-act="review">Панель модератора</button>
       ${me.admin?'<button class="block-list" data-act="blocks">Блокировки</button>':''}
       <button class="mode-switch" role="switch" aria-label="Режим админа" aria-checked="${!!me.admin}" data-act="mode"></button></div>`
-    if(!me.admin||a.is_owner)return ''
-    const node=`<div class="owner-tools">${icon('shield',18)}<span>Модерация</span>
-      <button data-act="block" data-val="${a.id}" class="block-person" disabled>Проверяем…</button></div>`
-    db.blocks().then(list=>{
-      blocks=list
-      const btn=$('.block-person[data-val="'+a.id+'"]')
-      if(!btn)return
-      btn.disabled=false;btn.textContent=list.some(b=>b.user_id===a.id)?'Разблокировать':'Заблокировать'
-    }).catch(fail)
-    return node
+    if(!me.admin||a.is_owner||a.is_moderator&&!me.is_owner)return ''
+    return `<div class="owner-tools">${icon('shield',18)}<span>Модерация</span>
+      <button data-act="discipline" data-val="${a.id}" class="block-person">Выбрать действие</button></div>`
   }
   async function mode(el){
     el.disabled=true
@@ -124,27 +117,5 @@ window.WCommunity=function({db,me,feed,dialog,modal,escape,ava,info,when,go,toas
       toast(me.admin?'Режим админа включён':'Режим админа выключен')
     }finally{el.disabled=false}
   }
-  async function showBlocks(){
-    blocks=await db.blocks()
-    modal('Блокировки',blocks.map(({person:a})=>`<div class="social-row">${ava(a,38)}${info(a)}<button class="profile-button" data-act="block" data-val="${a.id}">Разблокировать</button></div>`).join('')||'<div class="dm-empty">Нет заблокированных аккаунтов</div>')
-  }
-  async function block(id){
-    if(!me?.admin||id===me.id)return
-    const [a,list]=await Promise.all([db.contact(id),db.blocks()])
-    if(!a)return
-    const enable=!list.some(b=>b.user_id===id)
-    const label=enable?'Заблокировать':'Разблокировать'
-    modal(label+' @'+escape(a.handle)+'?',`<p>${enable?'Пользователь не сможет писать, реагировать и открывать переписку. Старые публикации останутся в ленте.':'Доступ к публикациям и личным сообщениям восстановится.'}</p><div class="confirm"><button class="subtle" data-act="close">Отмена</button><button type="button" class="primary confirm-block">${label}</button></div>`,'confirm-box')
-    const confirm=$('.confirm-block',dialog)
-    confirm.onclick=async()=>{
-      confirm.disabled=true
-      try{
-        await db.block(id,enable)
-        dialog.close()
-        await go(route(),'replaceState')
-        toast(enable?'Аккаунт заблокирован':'Блокировка снята')
-      }catch(err){dialog.close();fail(err)}
-    }
-  }
-  return {badge,alerts,changed,clear,suggest,pick,controls,mode,showBlocks,block}
+  return {badge,alerts,changed,clear,suggest,pick,controls,mode}
 }

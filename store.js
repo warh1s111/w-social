@@ -22,7 +22,7 @@ window.createCloud = async function (notify) {
   const profile=async handle=>result(db.from('w_social').select('*').eq('handle',handle).maybeSingle())
   const me=uid?await result(db.from('profiles').select('*').eq('id',uid).single()):null
   const chat=db.storage.from('w-chat')
-  const blocked=async()=>!!await result(db.from('w_blocks').select('user_id').eq('user_id',uid).maybeSingle())
+  const blocked=async()=>await result(db.from('w_blocks').select('user_id,reason').eq('user_id',uid).maybeSingle())
   const wall=db.storage.from('w-wall')
   const restricted=uid&&!me.is_owner&&await blocked()
   if(uid){
@@ -100,6 +100,49 @@ window.createCloud = async function (notify) {
   }
   return {
     me,profile,
+    async accountState(){return result(db.from('w_account_state').select('*').eq('user_id',uid).maybeSingle())},
+    welcomeDone:()=>result(db.from('w_account_state').update({recommend:false}).eq('user_id',uid)),
+    decision:(target,kind,reason,seconds=null)=>result(db.from('w_decisions').insert({target,kind,reason,seconds})),
+    sanction:target=>result(db.from('w_blocks').select('user_id,reason').eq('user_id',target).maybeSingle()),
+    async directory(kind,term='',start=0){
+      const fields='id,handle,username,avatar_url,is_verified,is_owner,is_moderator,member_no,provider'
+      let query
+      if(kind==='requests')query=db.from('w_requests').select('person:profiles!w_requests_applicant_fkey!inner('+fields+')').eq('target',uid).order('created_at',{ascending:false}).order('applicant')
+      else if(kind==='ignored')query=db.from('w_ignore').select('person:profiles!w_ignore_peer_fkey!inner('+fields+')').eq('actor',uid).order('peer')
+      else if(kind==='verified')query=db.from('w_verified').select('*').order('is_owner',{ascending:false}).order('member_no')
+      else query=db.from('profiles').select(fields).order('member_no')
+      const nested=kind==='requests'||kind==='ignored'
+      const q=term.trim().replace(/^@/,'').toLowerCase()
+      if(q){
+        if(!/^[a-z0-9_]+$/.test(q))return []
+        query=query.like(nested?'person.handle':'handle',q.replaceAll('_','\\_')+'%')
+      }
+      const rows=await result(query.range(start,start+23))
+      if(kind==='verified'&&uid&&rows.length){
+        const sent=await result(db.from('w_requests').select('target').eq('applicant',uid).in('target',rows.map(p=>p.id)))
+        const pending=new Set(sent.map(r=>r.target))
+        rows.forEach(p=>p.pending=pending.has(p.id))
+      }
+      return nested?rows.map(r=>r.person):rows
+    },
+    async requestCount(){
+      const {count,error}=await db.from('w_requests').select('applicant',{head:true,count:'exact'}).eq('target',uid)
+      if(error)throw error
+      return count
+    },
+    async relationships(id){
+      const [ignored,requested]=await Promise.all([
+        result(db.from('w_ignore').select('peer').match({actor:uid,peer:id}).maybeSingle()),
+        result(db.from('w_requests').select('target').match({applicant:uid,target:id}).maybeSingle())
+      ])
+      return {ignored:!!ignored,requested:!!requested}
+    },
+    async countPeople(){
+      const {count,error}=await db.from('profiles').select('id',{head:true,count:'exact'}).neq('id',uid)
+      if(error)throw error
+      return count
+    },
+    names:ids=>ids.length?result(db.from('profiles').select('id,handle').in('id',ids)):Promise.resolve([]),
     signed:path=>result(wall.createSignedUrl(path,600)).then(v=>v.signedUrl),
     peoplePlus:(offset=0)=>result(db.from('profiles').select('id,handle,username,avatar_url,is_verified,is_owner,member_no,provider').order('member_no').range(offset,offset+499)),
     async visit(visitor){await db.from('w_visits').insert({visitor})},
@@ -111,31 +154,15 @@ window.createCloud = async function (notify) {
     staff:()=>result(db.from('w_admin_mode').select('user_id')),
     assign:(table,user_id,on)=>result((on?db.from(table).insert({user_id}):db.from(table).delete().eq('user_id',user_id)).select('user_id').single()),
     broadcast:async(notice,ids)=>result(db.from('w_alerts').insert(ids.map(recipient=>({actor:uid,recipient,notice,kind:'system'})))),
-    live:()=>result(db.from('w_live').select('user_id,login')),
-    async syncLive(){
-      const now=(await result(db.auth.getSession())).session
-      const token=(me?.is_owner||me?.is_verified)&&now?.user?.app_metadata?.provider==='twitch'?now.provider_token:null
-      return result(db.functions.invoke('w-twitch-live',{body:token?{token}:{}}))
-    },
+    live:()=>result(db.from('w_live').select('user_id,login,started_at,category,person:profiles!inner(id,handle,username,avatar_url,is_verified,is_owner,is_moderator,member_no,provider)')
+      .order('started_at',{ascending:false,nullsFirst:false}).order('user_id')),
+    syncLive:()=>result(db.functions.invoke('w-twitch-live',{body:{}})),
     extras:id=>result(db.from('w_extras').select('*').eq('user_id',id).maybeSingle()),
-    async updateExtras(values,file){
-      let path
-      if(file){
-        const ext={'audio/mpeg':'mp3','audio/mp4':'m4a','audio/ogg':'ogg'}[file.type]
-        if(!ext||file.size>15728640)throw Error('w_media')
-        path=uid+'/'+crypto.randomUUID()+'.'+ext
-        await result(wall.upload(path,file,{contentType:file.type}))
-        values={...values,music:path,track:file.name.slice(0,96)}
-      }
-      try{
-        const extras=db.from('w_profile_extras')
-        const before=await result(extras.select('music').eq('user_id',uid).maybeSingle())
-        const update=before?db.from('w_profile_extras').update(values).eq('user_id',uid):db.from('w_profile_extras').insert({user_id:uid,...values})
-        const saved=await result(update.select('user_id').single())
-        if(before?.music&&Object.hasOwn(values,'music')&&before.music!==values.music)await wall.remove([before.music]).catch(()=>{})
-        return saved
-      }
-      catch(e){if(path&&e.code)await wall.remove([path]);throw e}
+    async updateExtras(values){
+      const extras=db.from('w_profile_extras')
+      const row=await result(extras.select('user_id').eq('user_id',uid).maybeSingle())
+      const op=row?extras.update(values).eq('user_id',uid):extras.insert({user_id:uid,...values})
+      return result(op.select('user_id').single())
     },
     ignore:(peer,on)=>result(on?db.from('w_ignore').insert({peer}):db.from('w_ignore').delete().eq('peer',peer)),
     ignored:()=>result(db.from('w_ignore').select('peer,person:profiles!w_ignore_peer_fkey(id,handle,username,avatar_url)')),
@@ -149,7 +176,7 @@ window.createCloud = async function (notify) {
     editPost:(id,content)=>result(db.from('posts').update({content}).eq('id',id).eq('user_id',uid).select('id').single()),
     updateDM:(id,patch)=>result(db.from('direct_messages').update(patch).eq('id',id).select().single()),
     getDM:id=>result(db.from('direct_messages').select('*').eq('id',id).maybeSingle()),
-    online:()=>result(db.from('w_presence').select('user_id,touched_at').gt('touched_at',new Date(Date.now()-75000).toISOString()).limit(1000)),
+    online:ids=>ids.length?result(db.from('w_presence').select('user_id,touched_at').in('user_id',ids).gt('touched_at',new Date(Date.now()-75000).toISOString())):Promise.resolve([]),
     heartbeat:()=>result(db.from('w_presence').upsert({user_id:uid})),
     typing:(recipient_id,typing)=>result(db.from('w_typing').upsert({sender_id:uid,recipient_id,typing})),
     peerTyping:sender_id=>result(db.from('w_typing').select('sender_id,recipient_id,typing,touched_at').match({sender_id,recipient_id:uid,typing:true}).maybeSingle()),
@@ -165,27 +192,27 @@ window.createCloud = async function (notify) {
       if(term)contacts.or('handle.ilike.*'+term+'*,username.ilike.*'+term+'*')
       return result(contacts.order('handle').limit(50))
     },
-    myMute:()=>result(db.from('w_mutes').select('until_at').eq('user_id',uid).maybeSingle()),
+    myMute:()=>result(db.from('w_mutes').select('until_at,reason').eq('user_id',uid).maybeSingle()),
     async pinned(){
       const pin=await result(db.from('w_pin').select('post_id').maybeSingle())
       return pin?.post_id?result(db.from('w_feed').select('*').eq('id',pin.post_id).maybeSingle()):null
     },
     setPin:post_id=>result(db.from('w_pin').upsert({slot:1,post_id})),
     vote:(post_id,choice)=>result(db.from('w_votes').insert({post_id,choice})),
-    report:(kind,subject,reason)=>result(db.from('w_reports').insert({kind,subject,reason})),
-    review:()=>result(db.from('w_review').select('*').order('changed_at',{ascending:false})),
+    report:(kind,subject,reason,explanation)=>result(db.from('w_reports').insert({kind,subject,reason,explanation})),
+    review:(offset=0)=>result(db.from('w_review').select('*').order('changed_at',{ascending:false}).order('subject').range(offset,offset+24)),
     restore:(kind,subject)=>result(db.from('w_cases').update({state:'approved'}).match({kind,subject}).select('subject').single()),
-    mutes:()=>result(db.from('w_mutes').select('user_id,until_at,person:profiles(handle)').gt('until_at',new Date().toISOString())),
+    mutes:(offset=0)=>result(db.from('w_mutes').select('user_id,until_at,reason,person:profiles(handle)').gt('until_at',new Date().toISOString()).order('until_at',{ascending:false}).order('user_id').range(offset,offset+24)),
     lift:user_id=>result(db.from('w_mutes').delete().eq('user_id',user_id)),
     async setMode(enabled){
       const mode=await result(db.from('w_admin_mode').update({enabled}).eq('user_id',uid).select('enabled').single())
       me.admin=mode.enabled
     },
-    blocks:()=>result(db.from('w_blocks').select('user_id,person:profiles(*)').order('created_at',{ascending:false})),
-    block:(user_id,value)=>result((value?db.from('w_blocks').insert({user_id}):db.from('w_blocks').delete().eq('user_id',user_id)).select('user_id').single()),
-    alerts:offset=>result(db.from('w_alerts').select('*,person:profiles!w_alerts_actor_fkey(*),post:posts(content),reply:comments(content)').order('created_at',{ascending:false}).order('id',{ascending:false}).range(offset,offset+29)),
+    blocks:(offset=0)=>result(db.from('w_blocks').select('user_id,reason,created_at,person:profiles(*)').order('created_at',{ascending:false}).order('user_id').range(offset,offset+24)),
+    unblock:user_id=>result(db.from('w_blocks').delete().eq('user_id',user_id).select('user_id').single()),
+    alerts:offset=>result(db.from('w_alerts').select('*,person:profiles!w_alerts_actor_fkey(*),post:posts(content),reply:comments(content)').neq('kind','request').order('created_at',{ascending:false}).order('id',{ascending:false}).range(offset,offset+29)),
     async alertCount(){
-      const {count,error}=await db.from('w_alerts').select('id',{count:'exact',head:true}).eq('is_read',false)
+      const {count,error}=await db.from('w_alerts').select('id',{count:'exact',head:true}).eq('is_read',false).neq('kind','request')
       if(error)throw error
       return count
     },
@@ -273,7 +300,7 @@ window.createCloud = async function (notify) {
       p_post:route.post||null,p_before:last?.created_at??null,p_cursor:last?.id??null,p_pin:last?.is_pinned??false
     })),
     tags:()=>result(db.rpc('trending_tags')),
-    people:()=>result(db.from('profiles').select('id,username,handle,avatar_url,provider,is_verified,is_owner,member_no').order('created_at',{ascending:false}).limit(15)),
+    people:()=>result(db.from('profiles').select('id,username,handle,avatar_url,provider,is_verified,is_owner,is_moderator,member_no').order('created_at',{ascending:false}).limit(15)),
     views:id=>result(db.rpc('increment_views',{post_id:id})),
     card:id=>result(db.from('w_feed').select('*').eq('id',id).maybeSingle()),
     async create(content,file,repost_of=null,poll_options=null,other=[]) {

@@ -1,5 +1,7 @@
 'use strict'
 window.WReason=err=>({
+  w_denied:'Это действие недоступно для вашей роли.',
+  w_cooldown:'Между публикациями должно пройти 7 минут. Черновик сохранён.',
   w_word:'Текст содержит запрещённое слово. Измените формулировку.',
   w_mutual:'Для отправки нужна взаимная подписка.',
   w_muted:'Отправка временно ограничена модерацией. Попробуйте позже.',
@@ -26,7 +28,8 @@ window.WFeatures=function({db,me,plus,modal,dialog,escape,ava,info,btn,toast,fai
   async function presence(){
     if(document.hidden)return
     if(me)await db.heartbeat().catch(()=>{})
-    const now=await db.online()
+    const ids=[...new Set(all('.avatar[data-person]').filter(el=>{const r=el.getBoundingClientRect();return r.width&&r.bottom>-300&&r.top<innerHeight+300}).map(el=>el.dataset.person).filter(Boolean))]
+    const now=await db.online(ids.slice(0,100))
     online=new Set(now.map(u=>u.user_id))
     all('.avatar[data-person]').forEach(a=>a.classList.toggle('is-online',online.has(a.dataset.person)))
   }
@@ -41,7 +44,7 @@ window.WFeatures=function({db,me,plus,modal,dialog,escape,ava,info,btn,toast,fai
       if(document.hidden)return
       const mute=await db.myMute()
       const date=new Date(mute?.until_at)
-      note.textContent=date>Date.now()?'Отправка постов, ответов и ЛС ограничена до '+date.toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'})+' после жалоб.':''
+      note.textContent=date>Date.now()?'Мут до '+date.toLocaleString('ru')+' · '+(mute.reason||'Повторные жалобы'):''
     }
     const refresh=()=>check().catch(()=>{})
     refresh();setInterval(refresh,60000);document.addEventListener('visibilitychange',refresh)
@@ -161,17 +164,69 @@ window.WFeatures=function({db,me,plus,modal,dialog,escape,ava,info,btn,toast,fai
     })
     field.oninput=search;search()
   }
-  const reasons={spam:'Спам или мошенничество',abuse:'Оскорбления или травля',danger:'Угрозы или опасный контент',media:'Недопустимое фото или видео',other:'Другое'}
+  const reasons={spam:'Спам или мошенничество',abuse:'Оскорбления или травля',danger:'Угрозы или опасный контент',media:'Недопустимое фото или видео',politics:'Политические высказывания',other:'Другое'}
   function report(kind,subject){
     if(needLogin())return
-    modal(kind==='post'?'Жалоба на пост':'Жалоба на ответ',`<div class="dm-options">${Object.entries(reasons).map(([v,label])=>`<button data-reason="${v}">${icon('flag',17)}${label}</button>`).join('')}</div>`,'confirm-box')
-    for(const b of all('[data-reason]',dialog))b.onclick=protect(async()=>{
-      dialog.close()
-      try{await db.report(kind,subject,b.dataset.reason);toast(db.demo?'Демо · Жалоба сохранена локально':'Жалоба отправлена модератору')}
-      catch(e){if(e.code==='23505')toast('Вы уже пожаловались на этот материал');else throw e}
-    })
+    const title=kind==='post'?'Жалоба на пост':'Жалоба на ответ'
+    modal(title,`<div class="dm-options report-options">${Object.entries(reasons).map(([v,label])=>`<button data-reason="${v}">${icon('flag',17)}${label}${icon('next',16)}</button>`).join('')}</div>`,'confirm-box')
+    for(const choice of all('[data-reason]',dialog))choice.onclick=()=>{
+      const reason=choice.dataset.reason
+      modal(title,`<div class="plus-body report-sheet"><strong>${reasons[reason]}</strong><label>Что произошло?<textarea rows="4" maxlength="600" placeholder="Объясните, в чём нарушение"></textarea></label>
+       <small>Пояснение увидят только модераторы. От 3 до 600 символов.</small>
+       <small role="alert"></small><footer><button data-prev class="subtle">Назад</button><button class="primary" data-file-report disabled>Отправить жалобу</button></footer></div>`,'plus-modal report-modal')
+      const box=$('.report-sheet',dialog),field=$('textarea',box),submit=$('[data-file-report]',box)
+      field.focus()
+      field.oninput=()=>submit.disabled=[...field.value.trim()].length<3
+      $('[data-prev]',box).onclick=()=>report(kind,subject)
+      submit.onclick=async()=>{
+        submit.disabled=true
+        try{
+          await db.report(kind,subject,reason,field.value.trim())
+          if(box.isConnected)dialog.close()
+          toast(db.demo?'Демо · Жалоба сохранена локально':'Жалоба отправлена модератору')
+        }catch(e){$('[role=alert]',box).textContent=e.code==='23505'?'Вы уже отправили жалобу на эту запись.':window.WReason(e)||'Не удалось отправить жалобу.';submit.disabled=false}
+      }
+    }
   }
-  async function review(){
+  async function discipline(id,start='warn'){
+    if(!me?.admin||id===me.id)return
+    const [a,ban]=await Promise.all([db.contact(id),db.sanction(id)])
+    if(!a||a.is_owner||a.is_moderator&&!me.is_owner)return toast('Этот аккаунт защищён от модерации.',true)
+    const actions=ban?{restore:'Разблокировать'}:{warn:'Предупредить',mute:'Выдать мут',ban:'Заблокировать'}
+    modal('Модерация аккаунта',`<div class="plus-body decision">
+     <header>${ava(a,44)}${info(a,null,false)}</header>
+     <div class="decision-actions">${Object.entries(actions).map(([key,label])=>`<button data-sanction="${key}">${label}</button>`).join('')}</div>
+     <p class="decision-hint"></p>
+     <div class="duration"><input aria-label="Длительность" type="number" step="1" min="1" value="15"><select aria-label="Единица времени"><option value="1">секунд</option><option value="60" selected>минут</option><option value="3600">часов</option><option value="86400">дней</option><option value="604800">недель</option></select></div>
+     <label>Причина для участника<textarea rows="3" maxlength="350" placeholder="Что произошло и какое правило нарушено?"></textarea></label>
+     <small class="deadline"></small><small role="alert"></small>
+     <footer><button data-act="close" class="subtle">Отмена</button><button class="primary" data-apply></button></footer></div>`,'plus-modal decision-modal')
+    const box=$('.decision',dialog),field=$('textarea',box),apply=$('[data-apply]',box),duration=$('.duration',box),msg=$('[role=alert]',box)
+    let kind=ban?'restore':start
+    const seconds=()=>Number($('input',box).value)*Number($('select',box).value)
+    const valid=()=>Number.isInteger(Number($('input',box).value))&&seconds()>0&&seconds()<=31536000
+    function update(){
+      for(const b of all('[data-sanction]',box))b.setAttribute('aria-pressed',String(b.dataset.sanction===kind))
+      duration.hidden=kind!=='mute';field.parentElement.hidden=!!ban
+      $('.decision-hint',box).textContent=ban?'Причина блокировки · '+(ban.reason||'Не указана'):{warn:'Участник получит предупреждение без ограничений.',mute:'До окончания мута участник не сможет публиковать посты, отвечать и писать в ЛС.',ban:'Доступ к аккаунту будет ограничен до ручной разблокировки.'}[kind]
+      $('.deadline',box).textContent=kind==='mute'?valid()?'До '+new Date(Date.now()+seconds()*1000).toLocaleString('ru'):'Укажите целое число. Максимум — 365 дней.':''
+      apply.textContent=actions[kind]
+      apply.disabled=!ban&&([...field.value.trim()].length<3||kind==='mute'&&!valid())
+    }
+    for(const b of all('[data-sanction]',box))b.onclick=()=>{kind=b.dataset.sanction;update()}
+    box.oninput=update;update()
+    apply.onclick=async()=>{
+      if(apply.disabled)return
+      apply.disabled=true
+      try{
+        if(ban)await db.unblock(id)
+        else await db.decision(id,kind,field.value.trim(),kind==='mute'?seconds():null)
+        if(box.isConnected)dialog.close()
+        toast({restore:'Аккаунт разблокирован',warn:'Предупреждение отправлено',mute:'Мут выдан',ban:'Аккаунт заблокирован'}[kind])
+      }catch(err){msg.textContent=window.WReason(err)||'Не удалось применить действие. Проверьте права.';apply.disabled=false}
+    }
+  }
+  async function review(tab='cases',offset=0){
     if(!me?.is_owner&&!me?.staff)return
     if(!me.admin){
       modal('Панель модератора','<p>Для просмотра жалоб включите режим админа.</p><div class="confirm"><button class="primary" data-enable>Включить режим админа</button></div>','confirm-box')
@@ -179,27 +234,35 @@ window.WFeatures=function({db,me,plus,modal,dialog,escape,ava,info,btn,toast,fai
         e.currentTarget.disabled=true
         await db.setMode(true)
         await go({mode:'profile',handle:me.handle})
-        await review()
+        await review(tab,offset)
       })
       return
     }
-    modal('Панель модератора','<div class="review-body"><div class="loader"></div></div>','review-modal')
-    const box=$('.review-body',dialog)
-    const [cases,mutes]=await Promise.all([db.review(),db.mutes()])
+    const tabs={cases:'Жалобы',people:'Участники',mutes:'Муты',blocks:'Блокировки'}
+    modal('Панель модератора',`<div class="review-body">
+     <header class="review-toolbar"><span>${icon('sword',18)}${me.is_owner?'Владелец W':'Модератор'}</span>${me.is_owner?plus.button("admin","Управление W · галочки и роли"):""}</header>
+     <nav class="review-tabs">${Object.entries(tabs).map(([key,title])=>`<button data-review="${key}" aria-pressed="${tab===key}">${title}</button>`).join('')}</nav>
+     <div class="review-content"><div class="loader"></div></div></div>`,'review-modal')
+    const box=$('.review-content',dialog)
+    for(const b of all('[data-review]',dialog))b.onclick=protect(()=>review(b.dataset.review))
+    const actions=a=>a.id===me.id||a.is_owner||a.is_moderator&&!me.is_owner?'':`<button class="profile-button" data-act="discipline" data-val="${a.id}">Действия</button>`
+    if(tab==='people'){
+      plus.browse(box,'roles',a=>`<div class="plus-row">${ava(a,36)}<button class="by" data-act="author" data-val="${escape(a.handle)}">${info(a,null,false)}</button>${actions(a)}</div>`)
+      return
+    }
+    const rows=await (tab==='cases'?db.review(offset):tab==='mutes'?db.mutes(offset):db.blocks(offset))
     if(!box.isConnected)return
-    const render=()=>{
-      box.innerHTML=`${me.is_owner?plus.button("admin","Управление W · галочки и роли"):""}<div class="review-stats"><strong>Жалобы · ${cases.length}</strong><button class="subtle" data-act="blocks">Блокировки</button></div>
-        <p>3 жалобы скрывают материал. Два скрытия за сутки ограничивают отправку на час.</p>
-        ${mutes.map((m,i)=>`<div class="muted-row"><span>@${escape(m.person.handle)} · мут до ${new Date(m.until_at).toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'})}</span><button class="subtle" data-lift="${i}">Снять мут</button></div>`).join('')}
+    if(tab==='cases'){
+      const cases=rows
+      box.innerHTML=`<p>Три жалобы скрывают запись. Два скрытия за сутки дают автоматический мут на час.</p>
         ${cases.map((r,i)=>`<section class="review-item" data-index="${i}"><strong>${r.kind==='post'?'Пост':'Ответ'} · @${escape(r.handle)}</strong>
           <small>${r.state==='hidden'?'Скрыто':'На проверке'} · Жалоб ${r.total}</small>
-          <div class="review-reasons">${[...new Set(r.reasons)].map(k=>reasons[k]).join(' · ')}</div>
+          <div class="review-reasons">${(r.feedback||r.reasons.map(reason=>({reason}))).map(f=>`<div><b>${escape(reasons[f.reason]||'Другое')}</b>${f.text?`<p>${escape(f.text)}</p>`:''}</div>`).join('')}</div>
           <div class="text">${escape(r.content)} ${escape(r.poll_options?.join(' / '))}</div>
           ${r.media_url?`<details><summary>Посмотреть вложение</summary>${media(r)}</details>`:''}
           <div class="review-actions"><button data-decision="ok" class="profile-button">${r.state==='hidden'?'Вернуть':'Отклонить жалобы'}</button>
            <button data-decision="delete" class="profile-button">Удалить</button>
-           ${r.author_id!==me.id?`<button class="subtle" data-act="block" data-val="${r.author_id}">Блокировка</button>`:''}</div></section>`).join('')||'<p class="dm-empty">Новых жалоб нет</p>'}`
-      all('[data-lift]',box).forEach(b=>b.onclick=protect(async()=>{b.disabled=true;await db.lift(mutes[b.dataset.lift].user_id);await review()}))
+           ${r.author_id!==me.id?`<button class="subtle" data-act="discipline" data-val="${r.author_id}">Меры к автору</button>`:''}</div></section>`).join('')||'<p class="dm-empty">Нет открытых жалоб</p>'}`
       all('[data-decision]',box).forEach(b=>b.onclick=protect(async()=>{
         const row=cases[b.closest('section').dataset.index]
         if(b.dataset.decision==='delete'){
@@ -214,10 +277,20 @@ window.WFeatures=function({db,me,plus,modal,dialog,escape,ava,info,btn,toast,fai
             all('[data-cid="'+row.subject+'"]').forEach(n=>n.remove())
           }
         }else{b.disabled=true;await db.restore(row.kind,row.subject)}
-        await review()
+        await review(tab,offset)
       }))
+    }else{
+      const muted=tab==='mutes'
+      box.innerHTML=rows.map((r,i)=>`<div class="decision-row"><div><strong>@${escape(r.person?.handle)}</strong>
+       <small>${muted?'Мут до ':'Блокировка от '}${new Date(r.until_at||r.created_at).toLocaleString('ru')}</small>
+       <p>${escape(r.reason||(muted?'Автоматический мут после жалоб':'Причина не указана'))}</p></div>
+       ${muted?`<button class="profile-button" data-lift="${i}">Снять мут</button>`:`<button class="profile-button" data-act="discipline" data-val="${r.user_id}">Разблокировать</button>`}</div>`).join('')||'<p class="dm-empty">Активных ограничений нет</p>'
+      for(const b of all('[data-lift]',box))b.onclick=protect(async()=>{b.disabled=true;await db.lift(rows[b.dataset.lift].user_id);await review(tab,offset)})
     }
-    render()
+    if(offset||rows.length===25){
+      box.insertAdjacentHTML('beforeend',`<footer><button class="subtle" data-page="-1" ${!offset?'disabled':''}>Назад</button><button class="subtle" data-page="1" ${rows.length<25?'disabled':''}>Далее</button></footer>`)
+      for(const b of all('[data-page]',box))b.onclick=protect(()=>review(tab,offset+25*Number(b.dataset.page)))
+    }
   }
   async function validate(file){
     if(!file)return
@@ -237,5 +310,5 @@ window.WFeatures=function({db,me,plus,modal,dialog,escape,ava,info,btn,toast,fai
       }catch{throw Error('w_media')}finally{URL.revokeObjectURL(url)}
     }
   }
-  return {drawPin,loadPin,collapse,pinPost,isPinned:id=>id===current?.id,online:id=>online.has(id),editPoll,options,poll,repaint,vote,forward,report,review,validate}
+  return {drawPin,loadPin,collapse,pinPost,isPinned:id=>id===current?.id,online:id=>online.has(id),editPoll,options,poll,repaint,vote,forward,report,review,discipline,validate}
 }

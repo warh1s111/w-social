@@ -19,7 +19,7 @@
   const idPattern=/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i
   const authRoute=()=>new URLSearchParams(location.hash.slice(1)).get('error_description')
   const oauthError=authRoute()||new URLSearchParams(location.search).get('error_description')
-  const labels={alerts:'Уведомления',home:'Главная',media:'Обзор / Медиа',messages:'Сообщения',settings:'Настройки',bookmarks:'Закладки',profile:'Профиль',search:'Поиск',post:'Пост'}
+  const labels={directory:'С галочкой',live:'В эфире',alerts:'Уведомления',home:'Главная',media:'Обзор / Медиа',messages:'Сообщения',settings:'Настройки',bookmarks:'Закладки',profile:'Профиль',search:'Поиск',post:'Пост'}
   let personal,follows,community,extra,plus
   let route={},db,me,timer,epoch=0,last=null,busy=false,more=false,lookupTimer,sidebarTimer
   let tags=[],members=[],expanded=new Set(),pending=new Set(),posts=new Map(),modeBeforeSearch=null
@@ -194,22 +194,26 @@
     sidebarTimer=setTimeout(()=>loadSide().catch(fail),400)
   }
   function chrome(){
-    const items=['home','media','alerts','messages','bookmarks','profile']
+    const items=['home','media','live','alerts','messages','bookmarks','profile','directory']
     if(me)items.push('settings')
     if(me?.staff||me?.is_owner){items.push('review');labels.review='Модерация'}
     document.body.classList.toggle('admin-active',!!me?.admin)
-    $('#navigation').innerHTML=items.map(k=>`<button data-act="${k}" aria-label="${labels[k]}" title="${labels[k]}" ${route.mode===k?'aria-current="page"':''}>${icon(k,24)}<span>${labels[k]}</span>${k==='alerts'?'<b id="alert-count" hidden></b>':k==='messages'?'<b id="unread" hidden></b>':''}</button>`).join('')
+    $('#navigation').innerHTML=items.map(k=>`<button data-act="${k}" aria-label="${labels[k]}" title="${labels[k]}" ${route.mode===k?'aria-current="page"':''}>${icon(k,24)}<span>${labels[k]}</span>${k==='live'?'<b class="stream-count" hidden></b>':k==='alerts'?'<b id="alert-count" hidden></b>':k==='messages'?'<b id="unread" hidden></b>':''}</button>`).join('')
     personal?.badge();community?.badge()
     $('.compose-button').innerHTML=icon('pen',22)+icon('plus',26)+'<span>Запостить</span>'
     $('#magnifier').innerHTML=icon('search',21)
     $('#mobile-title').textContent=labels[route.mode]
-    $('#mobile-actions').innerHTML=btn('find','Поиск','search',22)+`<button data-act="account" aria-label="Аккаунт">${ava(me,33)}</button>`
+    const airButton=route.mode==='live'?'':`<button data-act="live" class="stream-shortcut" aria-label="В эфире">${icon('live',18)}В эфире<b class="stream-count" hidden></b></button>`
+    $('#mobile-actions').innerHTML=airButton+btn('directory','С галочкой','directory',21,'icon-btn mobile-directory')+btn('find','Поиск','search',22)+`<button data-act="account" aria-label="Аккаунт">${ava(me,33)}</button>`
     $('#account').innerHTML=`<div class="session-box">${me?author(me,null,40,false)+btn('logout','Выйти','exit',19):`<button class="primary" data-act="login">Войти в W</button>`}</div><button class="mode-label" data-act="account"><i></i>${demo?'Демо-режим':me?.admin?'Режим админа':'Аккаунт W'}</button>`
     const tabs=[['all','Все посты'],['video','Только видео']]
     if(route.mode==='home')tabs.push(['popular','Популярное'],['following','Подписки'])
     const active=route.popular?'popular':route.following?'following':route.video?'video':'all'
     const heading=['home','media'].includes(route.mode)?`<div class="tabs">${tabs.map(([key,label])=>`<button data-act="tab" data-val="${key}" aria-pressed="${active===key}">${label}</button>`).join('')}</div>`:`<div class="page-title">${btn('back','Назад','back',22)}<h1>${escape(route.q?'Поиск «'+route.q+'»':labels[route.mode])}</h1></div>`
     $('#head').innerHTML=heading+(route.popular?'<div class="popular-hint">За 24 часа · по лайкам, ответам и репостам</div>':'')
+    if(route.mode==='live')$('.page-title').insertAdjacentHTML('beforeend',btn('refreshLive','Обновить эфиры','retryLive',19,'icon-btn stream-refresh'))
+    plus.liveCount()
+    feed.setAttribute('aria-label',route.mode==='live'?'Трансляции Twitch':'Публикации')
     document.title=(route.following?'Подписки':labels[route.mode])+' — W'
     if(document.activeElement!==search)search.value=route.q||''
     $('#quick').hidden=route.mode!=='home'||!!route.following||!!route.popular
@@ -257,13 +261,14 @@
         <small>Без почтового сервера Supabase отправляет письма только участникам команды проекта.</small></form></details>`:''}
       ${demo?`<a href="${escape(liveHref)}" class="subtle">Перейти к общей ленте ${icon('next',16)}</a>`:!me?'<a class="subtle" href="?demo=1">Попробовать демо</a>':''}
       ${location.protocol==='file:'?'<small>Для входа откройте опубликованный сайт W.</small>':''}
+      <button class="subtle tour-open" data-act="guide">${icon('info',17)} Как пользоваться W</button>
       <p class="auth-note" role="status"></p></div>`,'auth-modal')
   }
   function needLogin(){if(me)return false;auth();return true}
   function composer(quoted){
     return `<form class="composer panel" data-ref="${quoted?.id||''}">
       <div class="write">${ava(me,44)}<textarea aria-label="Текст поста" aria-description="Можно вставить картинку из буфера обмена" placeholder="Что нового?" rows="1" ${me?'':'readonly'}></textarea></div>
-      <div class="preview"></div><small class="draft-label" aria-live="polite"></small>${quoted?quote(quoted):''}
+      <div class="preview"></div><small class="post-clock"></small><small class="draft-label" aria-live="polite"></small>${quoted?quote(quoted):''}
       <div class="tools">
         ${btn('uploadImage','Добавить фото','image',21)}
         <button type="button" class="icon-btn gif-pick" data-act="uploadGif" title="Добавить GIF" aria-label="Добавить GIF"><span>GIF</span></button>
@@ -283,12 +288,34 @@
     plus.restore($('.composer',dialog),extra.editPoll)
     $('textarea',dialog).focus()
   }
+  let deadline=0,clockTimer
+  const exempt=()=>!me||me.staff||me.is_owner||me.is_verified
+  const remaining=()=>exempt()?0:Math.max(0,Math.ceil((deadline-Date.now())/1000))
+  function updateClock(f){
+    const t=$('.post-clock',f),left=remaining()
+    if(t)t.textContent=left?'Следующий пост через '+Math.floor(left/60)+':'+String(left%60).padStart(2,'0'):''
+    return !!left
+  }
+  function cooldown(time){
+    deadline=time||0
+    clearInterval(clockTimer)
+    const tick=()=>{
+      for(const f of all('form.composer')){
+        const send=$('button[type=submit]',f)
+        if(updateClock(f))send.disabled=true
+        else if(!f.sending)updateForm(f)
+      }
+      if(!remaining())clearInterval(clockTimer)
+    }
+    clockTimer=setInterval(tick,1000);tick()
+  }
   function updateForm(f) {
     const field=$('textarea',f),len=count(field.value),cap=f.matches('.composer')?postLimit():300
     field.style.height='auto'
     field.style.height=field.scrollHeight+'px'
     const canPost=!!field.value.trim()||!!f.file
-    $('button[type=submit]',f).disabled=!!me&&(len>cap||!canPost||!!f.sending)
+    $('button[type=submit]',f).disabled=!!me&&(len>cap||!canPost||!!f.sending||f.matches('.composer')&&!!remaining())
+    if(f.matches('.composer'))updateClock(f)
     const meter=$('.meter',f)
     if(meter){
       meter.setAttribute('aria-valuenow',Math.min(cap,len))
@@ -362,6 +389,7 @@
     }
     if(needLogin()||f.sending)return
     const input=$('textarea',f),body=input.value.trim(),reply=f.matches('.reply-form')
+    if(!reply&&remaining()){updateForm(f);return}
     if((!body&&!f.file)||count(input.value)>(reply?300:postLimit()))return
     community.clear();popupClose()
     f.sending=true;updateForm(f)
@@ -379,6 +407,7 @@
         const images=f.filesList||[]
         for(const blob of images)await extra.validate(blob)
         const post=await db.create(body,file,ref,poll,images.slice(1))
+        if(!exempt())cooldown(Date.now()+420000)
         plus.clearDraft(f)
         $('.poll-editor',f)?.remove()
         input.placeholder='Что нового?'
@@ -390,7 +419,10 @@
         updateSide()
         toast('Пост опубликован')
       }
-    } catch(err){fail(err)}
+    } catch(err){
+      if(err.message==='w_cooldown')cooldown(Date.now()+Math.max(1,Number(err.details)||420)*1000)
+      fail(err)
+    }
     finally{f.sending=false;button.textContent=label;updateForm(f)}
   })
   function noPosts(){
@@ -414,7 +446,7 @@
     if(params.get('q'))return {mode:'search',q:params.get('q').slice(0,120)}
     if(params.get('page')==='popular')return {mode:'home',popular:true}
     if(params.get('page')==='following')return {mode:'home',following:true}
-    return {mode:['alerts','bookmarks','media'].includes(params.get('page'))?params.get('page'):'home',video:params.has('video')}
+    return {mode:['alerts','bookmarks','media','live'].includes(params.get('page'))?params.get('page'):'home',video:params.has('video')}
   }
   function href(r) {
     const path=new URL(location.href)
@@ -424,7 +456,7 @@
     if(r.post)path.searchParams.set('post',r.post)
     if(r.comment)path.searchParams.set('comment',r.comment)
     if(r.q)path.searchParams.set('q',r.q)
-    if(['alerts','bookmarks','media','messages'].includes(r.mode))path.searchParams.set('page',r.mode)
+    if(['alerts','bookmarks','media','messages','live'].includes(r.mode))path.searchParams.set('page',r.mode)
     if(r.mode==='messages'&&r.peer)path.searchParams.set('with',r.peer)
     if(r.video)path.searchParams.set('video','1')
     if(r.popular)path.searchParams.set('page','popular')
@@ -500,10 +532,12 @@
     $('#updates').innerHTML='';$('#profile').innerHTML='';feed.innerHTML='';$('#next').innerHTML=''
     chrome()
     window.scrollTo(0,0)
+    if(r.mode==='live')return plus.streams()
     if(r.mode==='alerts')return community.alerts()
     if(r.mode==='messages')return personal.open(r.peer)
     if(r.mode==='profile'){
       const a=await db.profile(r.handle)
+      await plus.prepare(a)
       if(turn!==epoch)return
       follows.showProfile(a)
       if(!a||plus.locked(a))return
@@ -659,6 +693,9 @@
       case 'globalPin':return extra.pinPost(p)
       case 'collapsePin':return extra.collapse()
       case 'review':return extra.review()
+      case 'directory':return plus.directory()
+      case 'guide':return plus.guide()
+      case 'discipline':return extra.discipline(v)
       case 'messageMenu':return personal?.messageMenu(el)
       case 'reportPost':return extra.report('post',v)
       case 'reportReply':return extra.report('comment',v)
@@ -676,8 +713,8 @@
         toast('Участник не найден',true);break
       }
       case 'mode':return community.mode(el)
-      case 'blocks':return community.showBlocks()
-      case 'block':return community.block(v)
+      case 'blocks':return extra.review('blocks')
+      case 'block':return extra.discipline(v,'ban')
       case 'jumpReply':{
         const node=$('[data-cid="'+v+'"]',card)
         node?.scrollIntoView({block:'center',behavior:'smooth'})
@@ -703,7 +740,8 @@
         }
         break
       }
-      case 'home':case 'media':case 'bookmarks':return go({mode:k})
+      case 'refreshLive':return plus.refreshLive()
+      case 'live':case 'home':case 'media':case 'bookmarks':return go({mode:k})
       case 'messages':return go({mode:'messages'})
       case 'newChat':return personal?.newChat()
       case 'contact':return go({mode:'messages',peer:v})
@@ -792,7 +830,7 @@
         const options=mine? action('pin',selected.is_pinned?'Открепить от профиля':'Закрепить в профиле','pin')+action('delete','Удалить пост','trash','','danger')
           :(p.content?action('copyText','Скопировать текст','copy'):action('copyLink','Скопировать ссылку','copy'))+action('author','Перейти к автору','profile',p.author.handle)
         const global=mine&&me?.is_owner&&!selected.repost_of?action('globalPin',extra.isPinned(selected.id)?'Открепить от общей ленты':'Закрепить в общей ленте','pin'):''
-        popup(el,(mine&&!plain(selected)?action('editPost','Изменить пост','pen'):'')+global+options+(!mine?action('reportPost','Пожаловаться','flag',selected.id):'')+(!mine&&me?.admin?action('delete','Удалить пост','trash','','danger')+action('block','Блокировка автора','shield',selected.user_id):''))
+        popup(el,(mine&&!plain(selected)?action('editPost','Изменить пост','pen'):'')+global+options+(!mine?action('reportPost','Пожаловаться','flag',selected.id):'')+(!mine&&me?.admin?action('delete','Удалить пост','trash','','danger')+action('discipline','Модерация автора','shield',selected.user_id):''))
         break
       }
       case 'copyText':return copy(p.content,'Текст скопирован')
@@ -923,9 +961,11 @@
     me=db.me
     if(db.restricted){
       document.querySelector('.shell').innerHTML='<section class="blocked-wall"><img src="w.svg" width="48" alt="W"><h1>Аккаунт заблокирован</h1><p>Доступ к публикациям и личным сообщениям ограничен владельцем W.</p><button class="primary" data-act="logout">Выйти</button></section>'
+      if(db.restricted.reason)document.querySelector('.blocked-wall p').textContent='Причина блокировки · '+db.restricted.reason
       return
     }
-    plus=window.WPlus({db,me,demo,ava,escape,dialog,modal,toast,fail,go,route:()=>route,updateForm,postLimit,when})
+    const state=me&&db.accountState?await db.accountState().catch(()=>null):null
+    plus=window.WPlus({db,me,demo,ava,info,refreshMembers,escape,dialog,modal,toast,fail,go,route:()=>route,updateForm,postLimit,when})
     await plus.init()
     extra=window.WFeatures({db,me,plus,modal,dialog,escape,ava,info,btn,toast,fail,go,route:()=>route,media,updateForm,discard,needLogin})
     community=window.WCommunity({db,me,feed,dialog,modal,escape,ava,info,when,go,toast,fail,route:()=>route})
@@ -950,7 +990,9 @@
       setInterval(refreshMembers,30000)
       document.addEventListener('visibilitychange',refreshMembers)
     }
+    if(state?.next_post&&!exempt())cooldown(Date.parse(state.next_post))
     if(loginRequired)auth()
+    else if(!oauthError)plus.welcome(state)
     if(oauthError)toast('Не удалось войти. Попробуйте ещё раз.',true)
     setInterval(()=>all('time').forEach(t=>t.textContent=when(t.dateTime)),30000)
   } catch(err){

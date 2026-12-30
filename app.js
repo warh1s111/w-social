@@ -194,26 +194,32 @@
     sidebarTimer=setTimeout(()=>loadSide().catch(fail),400)
   }
   function chrome(){
-    const items=['home','media','live','alerts','messages','bookmarks','profile','directory']
+    const items=['home','media','live','directory','alerts','messages','bookmarks','profile']
+    const navIcon=k=>k==='review'&&!me?.is_owner?'sword':k
     if(me)items.push('settings')
     if(me?.staff||me?.is_owner){items.push('review');labels.review='Модерация'}
     document.body.classList.toggle('admin-active',!!me?.admin)
-    $('#navigation').innerHTML=items.map(k=>`<button data-act="${k}" aria-label="${labels[k]}" title="${labels[k]}" ${route.mode===k?'aria-current="page"':''}>${icon(k,24)}<span>${labels[k]}</span>${k==='live'?'<b class="stream-count" hidden></b>':k==='alerts'?'<b id="alert-count" hidden></b>':k==='messages'?'<b id="unread" hidden></b>':''}</button>`).join('')
+    document.body.classList.toggle('moderator',!!me?.staff&&!me.is_owner)
+    document.querySelector('main').dataset.page=route.mode
+    $('#navigation').innerHTML=items.map(k=>`<button data-act="${k}" aria-label="${labels[k]}" title="${labels[k]}" ${route.mode===k?'aria-current="page"':''}>${icon(navIcon(k),24)}<span>${labels[k]}</span>${k==='live'?'<b class="stream-count" hidden></b>':k==='alerts'?'<b id="alert-count" hidden></b>':k==='messages'?'<b id="unread" hidden></b>':''}</button>`).join('')
     personal?.badge();community?.badge()
     $('.compose-button').innerHTML=icon('pen',22)+icon('plus',26)+'<span>Запостить</span>'
     $('#magnifier').innerHTML=icon('search',21)
     $('#mobile-title').textContent=labels[route.mode]
     const airButton=route.mode==='live'?'':`<button data-act="live" class="stream-shortcut" aria-label="В эфире">${icon('live',18)}В эфире<b class="stream-count" hidden></b></button>`
     $('#mobile-actions').innerHTML=airButton+btn('directory','С галочкой','directory',21,'icon-btn mobile-directory')+btn('find','Поиск','search',22)+`<button data-act="account" aria-label="Аккаунт">${ava(me,33)}</button>`
-    $('#account').innerHTML=`<div class="session-box">${me?author(me,null,40,false)+btn('logout','Выйти','exit',19):`<button class="primary" data-act="login">Войти в W</button>`}</div><button class="mode-label" data-act="account"><i></i>${demo?'Демо-режим':me?.admin?'Режим админа':'Аккаунт W'}</button>`
+    if(route.mode==='directory')$('.mobile-directory').setAttribute('aria-current','page')
+    const identity=me?.admin?(me.is_owner?'Владелец W':'Модератор'):demo?'Демо-режим':'Аккаунт W'
+    $('#account').innerHTML=`<div class="session-box">${me?author(me,null,40,false)+btn('logout','Выйти','exit',19):`<button class="primary" data-act="login">Войти в W</button>`}</div><button class="mode-label" data-act="account"><i></i>${identity}</button>`
     const tabs=[['all','Все посты'],['video','Только видео']]
     if(route.mode==='home')tabs.push(['popular','Популярное'],['following','Подписки'])
     const active=route.popular?'popular':route.following?'following':route.video?'video':'all'
     const heading=['home','media'].includes(route.mode)?`<div class="tabs">${tabs.map(([key,label])=>`<button data-act="tab" data-val="${key}" aria-pressed="${active===key}">${label}</button>`).join('')}</div>`:`<div class="page-title">${btn('back','Назад','back',22)}<h1>${escape(route.q?'Поиск «'+route.q+'»':labels[route.mode])}</h1></div>`
     $('#head').innerHTML=heading+(route.popular?'<div class="popular-hint">За 24 часа · по лайкам, ответам и репостам</div>':'')
     if(route.mode==='live')$('.page-title').insertAdjacentHTML('beforeend',btn('refreshLive','Обновить эфиры','retryLive',19,'icon-btn stream-refresh'))
+    if(route.mode==='directory')$('.page-title').insertAdjacentHTML('beforeend',btn('refreshDirectory','Обновить список','retryLive',19,'icon-btn stream-refresh'))
     plus.liveCount()
-    feed.setAttribute('aria-label',route.mode==='live'?'Трансляции Twitch':'Публикации')
+    feed.setAttribute('aria-label',route.mode==='live'?'Трансляции Twitch':route.mode==='directory'?'Подтверждённые участники':'Публикации')
     document.title=(route.following?'Подписки':labels[route.mode])+' — W'
     if(document.activeElement!==search)search.value=route.q||''
     $('#quick').hidden=route.mode!=='home'||!!route.following||!!route.popular
@@ -446,6 +452,7 @@
     if(params.get('q'))return {mode:'search',q:params.get('q').slice(0,120)}
     if(params.get('page')==='popular')return {mode:'home',popular:true}
     if(params.get('page')==='following')return {mode:'home',following:true}
+    if(params.get('page')==='directory')return {mode:'directory',nick:(params.get('nick')||'').slice(0,40)}
     return {mode:['alerts','bookmarks','media','live'].includes(params.get('page'))?params.get('page'):'home',video:params.has('video')}
   }
   function href(r) {
@@ -456,7 +463,8 @@
     if(r.post)path.searchParams.set('post',r.post)
     if(r.comment)path.searchParams.set('comment',r.comment)
     if(r.q)path.searchParams.set('q',r.q)
-    if(['alerts','bookmarks','media','messages','live'].includes(r.mode))path.searchParams.set('page',r.mode)
+    if(['alerts','bookmarks','media','messages','live','directory'].includes(r.mode))path.searchParams.set('page',r.mode)
+    if(r.mode==='directory'&&r.nick)path.searchParams.set('nick',r.nick)
     if(r.mode==='messages'&&r.peer)path.searchParams.set('with',r.peer)
     if(r.video)path.searchParams.set('video','1')
     if(r.popular)path.searchParams.set('page','popular')
@@ -522,6 +530,7 @@
     if(dialog.open)dialog.close()
     if((r.following||['alerts','bookmarks','messages'].includes(r.mode))&&!me){auth();return}
     community.clear();personal?.leave()
+    plus.leaveDirectory(r.mode==='profile')
     follows?.leave()
     if(method&&href(r)!==location.href){
       try{history[method]({w:true},'',href(r))}catch{}
@@ -533,6 +542,10 @@
     chrome()
     window.scrollTo(0,0)
     if(r.mode==='live')return plus.streams()
+    if(r.mode==='directory')return plus.directory(false,method===null,nick=>{
+      r.nick=nick
+      try{history.replaceState(history.state,'',href(r))}catch{}
+    })
     if(r.mode==='alerts')return community.alerts()
     if(r.mode==='messages')return personal.open(r.peer)
     if(r.mode==='profile'){
@@ -676,6 +689,7 @@
     }
     if(e.key==='/'&&!dialog.open){
       e.preventDefault()
+      if(route.mode==='directory')return $('#feed .member-search input')?.focus()
       search.offsetWidth?search.focus():finder()
     }
   })
@@ -693,7 +707,8 @@
       case 'globalPin':return extra.pinPost(p)
       case 'collapsePin':return extra.collapse()
       case 'review':return extra.review()
-      case 'directory':return plus.directory()
+      case 'directory':return go({mode:'directory'})
+      case 'refreshDirectory':return go(route,'replaceState')
       case 'guide':return plus.guide()
       case 'discipline':return extra.discipline(v)
       case 'messageMenu':return personal?.messageMenu(el)
@@ -965,7 +980,7 @@
       return
     }
     const state=me&&db.accountState?await db.accountState().catch(()=>null):null
-    plus=window.WPlus({db,me,demo,ava,info,refreshMembers,escape,dialog,modal,toast,fail,go,route:()=>route,updateForm,postLimit,when})
+    plus=window.WPlus({db,me,demo,ava,info,refreshMembers,escape,dialog,modal,toast,fail,go,needLogin,route:()=>route,updateForm,postLimit,when})
     await plus.init()
     extra=window.WFeatures({db,me,plus,modal,dialog,escape,ava,info,btn,toast,fail,go,route:()=>route,media,updateForm,discard,needLogin})
     community=window.WCommunity({db,me,feed,dialog,modal,escape,ava,info,when,go,toast,fail,route:()=>route})

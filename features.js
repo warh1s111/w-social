@@ -228,8 +228,11 @@ window.WFeatures=function({db,me,plus,modal,dialog,escape,ava,info,btn,toast,fai
   }
   async function review(tab='cases',offset=0){
     if(!me?.is_owner&&!me?.staff)return
+    const owner=me.is_owner===true
+    const role=owner?'Владелец W':'Модератор'
+    const badge=`<span class="staff-role ${owner?'role-owner':'role-mod'}">${icon(owner?'owner':'sword',18)}${role}</span>`
     if(!me.admin){
-      modal('Панель модератора','<p>Для просмотра жалоб включите режим админа.</p><div class="confirm"><button class="primary" data-enable>Включить режим админа</button></div>','confirm-box')
+      modal('Панель модератора',`<header class="review-toolbar">${badge}</header><p>Включите режим модерации, чтобы просматривать жалобы и принимать решения.</p><div class="confirm"><button class="primary" data-enable>Включить модерацию</button></div>`,'confirm-box')
       $('[data-enable]',dialog).onclick=protect(async e=>{
         e.currentTarget.disabled=true
         await db.setMode(true)
@@ -240,7 +243,7 @@ window.WFeatures=function({db,me,plus,modal,dialog,escape,ava,info,btn,toast,fai
     }
     const tabs={cases:'Жалобы',people:'Участники',mutes:'Муты',blocks:'Блокировки'}
     modal('Панель модератора',`<div class="review-body">
-     <header class="review-toolbar"><span>${icon('sword',18)}${me.is_owner?'Владелец W':'Модератор'}</span>${me.is_owner?plus.button("admin","Управление W · галочки и роли"):""}</header>
+     <header class="review-toolbar">${badge}${owner?plus.button("admin","Управление W · галочки и роли"):""}</header>
      <nav class="review-tabs">${Object.entries(tabs).map(([key,title])=>`<button data-review="${key}" aria-pressed="${tab===key}">${title}</button>`).join('')}</nav>
      <div class="review-content"><div class="loader"></div></div></div>`,'review-modal')
     const box=$('.review-content',dialog)

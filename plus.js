@@ -1,5 +1,5 @@
 'use strict'
-window.WPlus=function({db,me,demo,ava,info,refreshMembers,escape:esc,dialog,modal,toast,fail,go,route,updateForm,postLimit,when}){
+window.WPlus=function({db,me,demo,ava,info,refreshMembers,escape:esc,dialog,modal,toast,fail,go,needLogin,route,updateForm,postLimit,when}){
   const $=(s,r=document)=>r.querySelector(s),all=(s,r=document)=>[...r.querySelectorAll(s)]
   const protect=fn=>async e=>{try{await fn(e)}catch(err){fail(err)}}
   const colors=['#ef4444','#fe7f45','#ef659e','#9e83ff','#5199ff','#16b99b']
@@ -201,6 +201,11 @@ window.WPlus=function({db,me,demo,ava,info,refreshMembers,escape:esc,dialog,moda
     if(link)node.insertAdjacentHTML('beforeend',`<a class="track-link" target="_blank" rel="noopener noreferrer nofollow" href="${esc(link.href)}"><i>${icon('note',19)}</i><span><strong>${esc(x.track||'Музыка профиля')}</strong><small>Открыть в ${link.label}</small></span>${icon('streamLink',16)}</a>`)
   }
   function profile(a,root){
+    const listed=previousList?.rows.find(p=>p.id===a.id)
+    if(listed){
+      if(!(a.is_owner||a.is_verified)||ignored.has(a.id))previousList=null
+      else Object.assign(listed,a,{pending:requested.has(a.id)})
+    }
     const card=$('.profile-card',root)
     card.style.setProperty('--tint',tint(a.accent))
     const mine=me?.id===a.id,hidden=locked(a)
@@ -247,27 +252,58 @@ window.WPlus=function({db,me,demo,ava,info,refreshMembers,escape:esc,dialog,moda
     return `<div class="plus-row">${ava(p,36)}<button class="plus-person" data-act="author" data-val="${esc(p.handle)}">${info(p,null,false)}</button>${actions}</div>`
   }
   // Page and filter on the server. Ignore older responses when a search changes.
-  function browse(box,type,row,pageReady=()=>{}){
+  function browse(box,type,row,pageReady=()=>{},opts={}){
     box.innerHTML=`<label class="member-search">${icon('search',18)}<input type="search" maxlength="40" placeholder="Поиск по @нику" aria-label="Поиск по имени пользователя" autocomplete="off"></label><div class="people-page"></div><button class="subtle more-people" hidden>Показать ещё</button>`
     const input=$('input',box),out=$('.people-page',box),more=$('.more-people',box)
-    let serial=0,timer,rows=[]
+    let serial=0,timer,rows=[],offset=0
+    const seen=new Set()
+    input.value=opts.term||''
+    const observer=opts.scroll&&'IntersectionObserver' in window?new IntersectionObserver(entries=>{
+      if(entries.some(entry=>entry.isIntersecting)&&more.isConnected&&!more.disabled&&!more.hidden)fetchPage(true)
+    },{rootMargin:'360px'}):null
+    function renderPage(data,append){
+      const added=[]
+      for(const p of data)if(!seen.has(p.id)){seen.add(p.id);added.push(p)}
+      offset+=data.length
+      rows.push(...added)
+      pageReady(rows)
+      if(append)out.insertAdjacentHTML('beforeend',added.map(row).join(''))
+      else draw()
+      more.textContent='Показать ещё'
+      more.hidden=data.length<24
+      if(!more.hidden)observer?.observe(more)
+    }
     const draw=()=>{out.innerHTML=rows.map(row).join('')||'<p class="directory-empty">'+(input.value?'Никого не нашли':({requests:'Новых заявок нет',ignored:'Список пуст',verified:'Пока нет подтверждённых профилей'}[type]||'Участников нет'))+'</p>'}
     async function fetchPage(append=false){
+      if(!box.isConnected)return
       const id=++serial
+      observer?.disconnect()
       more.disabled=true
-      if(!append){rows=[];out.innerHTML='<div class="loader"></div>';more.hidden=true}
+      out.setAttribute('aria-busy','true')
+      if(!append){rows=[];offset=0;seen.clear();out.innerHTML='<div class="loader"></div>';more.hidden=true}
+      else more.textContent='Загружаем…'
       try{
-        const data=await db.directory(type,input.value,rows.length)
+        const data=await db.directory(type,input.value,offset)
         if(id!==serial||!box.isConnected)return
-        rows=rows.concat(data);pageReady(rows);draw()
-        more.hidden=data.length<24
-      }catch(e){if(id===serial){if(!append)out.textContent='Не удалось загрузить список';more.hidden=false;fail(e)}}
-      finally{if(id===serial)more.disabled=false}
+        renderPage(data,append)
+      }catch(e){if(id===serial&&box.isConnected){if(!append)out.innerHTML='<p class="directory-empty">Не удалось загрузить список</p>';more.textContent='Повторить загрузку';more.hidden=false;fail(e)}}
+      finally{if(id===serial){more.disabled=false;out.setAttribute('aria-busy','false')}}
     }
-    input.oninput=()=>{serial++;clearTimeout(timer);more.disabled=true;timer=setTimeout(()=>fetchPage(),250)}
+    input.oninput=()=>{
+      serial++;clearTimeout(timer);observer?.disconnect();more.disabled=true
+      opts.onFilter?.(input.value)
+      timer=setTimeout(()=>fetchPage(),250)
+    }
     more.onclick=()=>fetchPage(rows.length>0)
-    fetchPage()
-    return {draw,reset:()=>fetchPage(),rows:()=>rows}
+    if(opts.restore){
+      renderPage(opts.restore.rows,false)
+      offset=opts.restore.offset;more.hidden=opts.restore.done
+      window.scrollTo(0,opts.restore.y)
+    }else fetchPage()
+    return {draw,reset:()=>fetchPage(),rows:()=>rows,leave(){
+      serial++;clearTimeout(timer);observer?.disconnect()
+      if(rows.length&&!more.disabled)return {rows,offset,done:more.hidden,y:scrollY,term:input.value,at:Date.now()}
+    }}
   }
   function list(type){
     const requests=type==='requests'
@@ -282,7 +318,7 @@ window.WPlus=function({db,me,demo,ava,info,refreshMembers,escape:esc,dialog,moda
       b.disabled=true
       try{
         if(requests)await db.accept(id,b.dataset.plus==='accept')
-        else{await db.ignore(id,false);ignored.delete(id)}
+        else{await db.ignore(id,false);previousList=null;ignored.delete(id)}
         if(box.isConnected){await page.reset();updateRequests()}
       }finally{b.disabled=false}
     })
@@ -294,17 +330,41 @@ window.WPlus=function({db,me,demo,ava,info,refreshMembers,escape:esc,dialog,moda
       if(n.isConnected)n.textContent='Заявки'+(count?' · '+count:'')
     }
   }
-  function directory(welcome=false){
-    modal(welcome?'На кого подписаться?':'С галочкой',`<div class="plus-body directory">
-     <p>${welcome?'Выберите авторов для своей ленты. Подписки можно изменить в профиле.':'Владелец W и участники, которых он подтвердил.'}</p>
-     <div class="member-list"></div>
-     ${welcome?'<div class="dir-finish"><button class="subtle" data-act="close">Пропустить</button><button class="primary" data-act="close">Готово</button></div>':''}</div>`,'plus-modal directory-modal')
-    const box=$('.member-list',dialog)
-    const page=browse(box,'verified',a=>`<div class="plus-row">${ava(a,40)}<button class="by" data-act="author" data-val="${esc(a.handle)}">${info(a,null,false)}</button>${a.id===me?.id?'':`<button data-sub="${esc(a.id)}" class="profile-button ${a.followed?'':'new-follow'}">${a.followed?'Подписаны':a.pending?'Заявка отправлена':a.private_account?'Запросить':'Подписаться'}</button>`}</div>`)
+  let directoryPage,previousList
+  function leaveDirectory(remember){
+    if(directoryPage)previousList=directoryPage.leave()
+    if(!remember&&route().mode!=='profile')previousList=null
+    directoryPage=null
+  }
+  function directory(welcome=false,back=false,onFilter){
+    if(welcome){
+      modal('На кого подписаться?',`<div class="plus-body directory">
+       <p>Выберите авторов для своей ленты. Подписки можно изменить в профиле.</p>
+       <div class="member-list"></div>
+       <div class="dir-finish"><button class="subtle" data-act="close">Пропустить</button><button class="primary" data-act="close">Готово</button></div></div>`,'plus-modal directory-modal')
+    }else $('#feed').innerHTML='<div class="directory directory-feed"><div class="member-list"></div></div>'
+    const box=$('.member-list',welcome?dialog:$('#feed'))
+    const term=welcome?'':route().nick||''
+    // Keep the search and scroll position for a quick visit to a profile.
+    const restore=back&&previousList?.term===term&&Date.now()-previousList.at<90000?previousList:null
+    const subscribe=a=>{
+      if(a.id===me?.id)return '<span class="directory-self">Вы</span>'
+      const label=a.followed?'Подписаны':a.pending?'Заявка отправлена':a.private_account?'Запросить':'Подписаться'
+      const hint=a.followed?'Отписаться от':a.pending?'Отменить заявку для':a.private_account?'Запросить подписку на':'Подписаться на'
+      return `<button data-sub="${esc(a.id)}" title="${hint} @${esc(a.handle)}" aria-label="${hint} @${esc(a.handle)}" class="profile-button ${a.followed||a.pending?'':'new-follow'}">${label}</button>`
+    }
+    const page=browse(box,'verified',a=>`<div class="plus-row${a.is_owner?' founder-row':''}">
+      <button class="by" data-act="author" data-val="${esc(a.handle)}">${ava(a,welcome?40:48)}${info(a)}</button>
+      ${subscribe(a)}</div>`,undefined,{term,restore,scroll:!welcome,onFilter})
+    if(!welcome){
+      previousList=null
+      directoryPage=page
+      $('.member-search input',box).placeholder='Найти участника по @нику'
+    }
     box.onclick=protect(async e=>{
       const b=e.target.closest('[data-sub]')
       if(!b)return
-      if(!me){dialog.close();go({mode:'profile',handle:page.rows().find(p=>p.id===b.dataset.sub).handle});return}
+      if(needLogin())return
       const a=page.rows().find(p=>p.id===b.dataset.sub)
       if(!a)return
       b.disabled=true
@@ -315,7 +375,7 @@ window.WPlus=function({db,me,demo,ava,info,refreshMembers,escape:esc,dialog,moda
           a.pending=send
           if(send)requested.add(a.id);else requested.delete(a.id)
         }else{await db.follow(a.id,!a.followed);a.followed=!a.followed}
-        page.draw()
+        if(b.isConnected)b.outerHTML=subscribe(a)
       }finally{b.disabled=false}
     })
   }
@@ -419,7 +479,7 @@ window.WPlus=function({db,me,demo,ava,info,refreshMembers,escape:esc,dialog,moda
         b.disabled=true
         try{
           await db.assign(isBadge?'w_badges':'w_admin_mode',p.id,on)
-          p[key]=on
+          p[key]=on;previousList=null
           if(isBadge&&!on&&live.delete(p.id))showLive()
           page.draw();refreshMembers()
           if(!dialog.dataset.pendingRoles){
@@ -490,7 +550,7 @@ window.WPlus=function({db,me,demo,ava,info,refreshMembers,escape:esc,dialog,moda
         case 'ignore':{
           const on=!ignored.has(id)
           if(on&&!confirm('Добавить в чёрный список? Взаимные подписки и заявки будут отменены. Переписка останется.'))return
-          await db.ignore(id,on);await loadLinks()
+          await db.ignore(id,on);previousList=null;await loadLinks()
           if(on)ignored.set(id,true);else ignored.delete(id)
           return await reload()
         }
@@ -527,7 +587,7 @@ window.WPlus=function({db,me,demo,ava,info,refreshMembers,escape:esc,dialog,moda
     try{localStorage.removeItem(draftKey(f))}catch{}
     $('.draft-label',f).textContent=''
   }
-  return {init,guide,welcome,prepare,directory,browse,streams,refreshLive,liveCount,prefs,profile,badge,locked,requested:id=>requested.has(id),liveTag,onAir:id=>live.has(id),
+  return {init,guide,welcome,prepare,directory,leaveDirectory,browse,streams,refreshLive,liveCount,prefs,profile,badge,locked,requested:id=>requested.has(id),liveTag,onAir:id=>live.has(id),
     request:async(id,on)=>{await db.request(id,on);if(on)requested.add(id);else requested.delete(id)},
     editPost:p=>edit('Изменить пост',p.content,postLimit(),async v=>{await db.editPost(p.id,v);await reload()}),
     edit,button,persist,restore,clearDraft}

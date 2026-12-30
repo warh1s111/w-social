@@ -101,12 +101,13 @@ window.WCommunity=function({db,me,feed,dialog,modal,escape,ava,info,when,go,toas
 
   function controls(a){
     if(!me?.is_owner&&!me?.staff)return ''
-    if(me.id===a.id)return `<div class="owner-tools">${icon('shield',19)}<span>Режим админа</span>
+    const badge=me.is_owner?'owner':'sword'
+    if(me.id===a.id)return `<div class="owner-tools">${icon(badge,19)}<span>${me.is_owner?'Владелец W':'Модератор'}</span>
       <button class="block-list" data-act="review">Панель модератора</button>
       ${me.admin?'<button class="block-list" data-act="blocks">Блокировки</button>':''}
-      <button class="mode-switch" role="switch" aria-label="Режим админа" aria-checked="${!!me.admin}" data-act="mode"></button></div>`
+      <button class="mode-switch" role="switch" aria-label="Режим модерации" title="Режим модерации" aria-checked="${!!me.admin}" data-act="mode"></button></div>`
     if(!me.admin||a.is_owner||a.is_moderator&&!me.is_owner)return ''
-    return `<div class="owner-tools">${icon('shield',18)}<span>Модерация</span>
+    return `<div class="owner-tools">${icon(badge,18)}<span>Модерация</span>
       <button data-act="discipline" data-val="${a.id}" class="block-person">Выбрать действие</button></div>`
   }
   async function mode(el){
@@ -114,7 +115,7 @@ window.WCommunity=function({db,me,feed,dialog,modal,escape,ava,info,when,go,toas
     try{
       await db.setMode(!me.admin)
       await go({mode:'profile',handle:me.handle},'replaceState')
-      toast(me.admin?'Режим админа включён':'Режим админа выключен')
+      toast(me.admin?'Режим модерации включён':'Режим модерации выключен')
     }finally{el.disabled=false}
   }
   return {badge,alerts,changed,clear,suggest,pick,controls,mode}
